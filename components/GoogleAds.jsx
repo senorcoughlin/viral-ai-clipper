@@ -29,7 +29,7 @@ function CookieNotice() {
   return (
     <div role="region" aria-label="Cookie notice"
       className="fixed left-3 right-3 z-30 mx-auto flex max-w-md items-center gap-3 rounded-xl border border-line2 bg-surface/95 px-3 py-2 text-xs text-soft shadow-2xl backdrop-blur bottom-[calc(76px+env(safe-area-inset-bottom))] md:bottom-4 md:left-4 md:right-auto md:mx-0 md:max-w-sm">
-      <p className="min-w-0 flex-1">We use cookies for sign-in, analytics and ad measurement. <a href="/privacy" className="text-fg underline">Privacy</a></p>
+      <p className="min-w-0 flex-1">We use cookies for sign-in, analytics, advertising and ad measurement. <a href="/privacy" className="text-fg underline">Privacy</a></p>
       <button type="button" onClick={close} className="shrink-0 rounded-lg bg-lime px-3 py-1.5 font-semibold text-ink">OK</button>
     </div>
   );

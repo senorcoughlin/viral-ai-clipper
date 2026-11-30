@@ -3,7 +3,7 @@ export const metadata = { title: 'Privacy Policy – Viral AI Clipper' };
 const EMAIL = 'support@viralaiclipper.com';
 export default function Privacy() {
   return (
-    <LegalPage title="Privacy Policy" updated="November 1, 2026">
+    <LegalPage title="Privacy Policy" updated="November 30, 2026">
       <p>This policy explains how Viral AI Clipper (“we”, “us”), available at viralaiclipper.com, collects, uses, and protects your information.</p>
       <h2>Information we collect</h2>
       <ul>
@@ -31,6 +31,7 @@ export default function Privacy() {
         <li><b>Google Ads conversion tracking</b> – if you arrive from one of our ads, Google’s tag (gtag.js) may set cookies so we can measure whether the ad led to a sign-up, checkout or purchase. We report only the event and purchase amount to Google and never send your clip content.</li>
         <li><b>Attribution cookie</b> – a first-party cookie (<code>vac_attr</code>, 90 days) stores ad click IDs (such as <code>gclid</code>) and campaign UTM tags from the link you arrived on. They are attached to your Stripe checkout so we know which campaign led to a purchase.</li>
         <li><b>Essential cookies</b> – a signed session cookie keeps you signed in.</li>
+        <li><b>Google AdSense</b> – on marketing and guide pages we may show ads from Google AdSense. AdSense uses cookies and may collect information such as your IP address, device type and how you interact with ads, as described in <a href="https://policies.google.com/technologies/partner-sites">How Google uses information from sites or apps that use our services</a>. Ads are not shown inside the paid Studio workspace. Where required (for example in the EEA/UK), Google’s consent message will ask before personalized ads are shown. You can manage ad personalization at <a href="https://adssettings.google.com">adssettings.google.com</a>.</li>
       </ul>
       <p>You can block or delete cookies in your browser settings, and manage Google ad personalization at <a href="https://adssettings.google.com">adssettings.google.com</a>. Blocking them does not affect how the app works.</p>
       <h2>We do not sell your data</h2>

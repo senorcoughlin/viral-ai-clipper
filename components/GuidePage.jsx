@@ -1,4 +1,5 @@
 import SimpleHeader from './SimpleHeader';
+import { AdSlot } from './AdSense';
 import { offerPublic, proPriceCopy } from '../lib/bftrial';
 
 export const GUIDES = [
@@ -56,6 +57,7 @@ export default function GuidePage({ path, h1, intro, sections, faqs }) {
               : <p key={i} className="mt-3 text-[15px] leading-relaxed text-soft">{b}</p>)}
           </section>
         ))}
+        <AdSlot slotKey="guide" />
         <section className="mt-10">
           <h2 className="font-display text-2xl font-extrabold tracking-tight text-white">FAQ</h2>
           {faqs.map(([q, a]) => (

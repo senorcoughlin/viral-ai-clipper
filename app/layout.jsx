@@ -4,6 +4,7 @@ import BfBanner from '../components/BfBanner'
 import PwaInstall from '../components/PwaInstall'
 import VersionCheck from '../components/VersionCheck'
 import GoogleAds from '../components/GoogleAds'
+import { AdSenseScript } from '../components/AdSense'
 import ReferralCapture from '../components/ReferralCapture'
 import PageBeacon from '../components/PageBeacon'
 import { Analytics } from '@vercel/analytics/next'
@@ -42,7 +43,7 @@ export const viewport = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en" className={`${display.variable} ${body.variable} ${mono.variable}`}>
-      <body><SiteBanner /><BfBanner />{children}<PwaInstall /><VersionCheck /><GoogleAds /><ReferralCapture /><PageBeacon /><Analytics /><SpeedInsights /></body>
+      <body><SiteBanner /><BfBanner />{children}<PwaInstall /><VersionCheck /><AdSenseScript /><GoogleAds /><ReferralCapture /><PageBeacon /><Analytics /><SpeedInsights /></body>
     </html>
   )
 }

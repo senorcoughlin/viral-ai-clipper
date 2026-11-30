@@ -4,6 +4,7 @@ import ReferralCard from '../components/ReferralCard';
 
 import { useState, useEffect, useRef, Suspense } from 'react';
 import SeeItWork from '../components/SeeItWork';
+import { AdSlot } from '../components/AdSense';
 import ClipPlayer, { clipFileName, downloadHref } from '../components/ClipPlayer';
 import { detectFaceBox, cropFromFace } from '../lib/face';
 import ViralScoreMeter from '../components/ViralScoreMeter';
@@ -1415,6 +1416,8 @@ function HomeInner({ studio = false }) {
           </div>
         </section>
 
+        <AdSlot slotKey="homeMid" />
+
         {/* PRICING */}
         <section id="pricing" className="flex flex-col items-center gap-9 pb-28">
           <div className="flex max-w-[640px] flex-col items-center gap-3 text-center">
@@ -1528,6 +1531,7 @@ function HomeInner({ studio = false }) {
               {GUIDES.map(([href, label]) => <li key={href}><a href={href} className="chip text-xs hover:border-lime">{label}</a></li>)}
             </ul>
           </nav>
+          <AdSlot slotKey="homeLower" />
         </section>
         <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON_LD }} />
       </main>
