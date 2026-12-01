@@ -149,6 +149,15 @@ export default function RaffleClient() {
   return (
     <div className="relative">
       {celebrate && <Confetti />}
+      {info?.congratulation && (
+        <div role="status" className="relative mb-6 overflow-hidden rounded-2xl border border-lime/70 bg-gradient-to-r from-[#1B2410] via-surface to-[#2A1F08] px-5 py-4 text-center shadow-pro sm:px-8 sm:py-5">
+          <span aria-hidden className="absolute inset-0 animate-shimmer bg-[linear-gradient(110deg,transparent_35%,rgba(198,255,61,.12)_50%,transparent_65%)] bg-[length:200%_100%]" />
+          <p className="relative font-display text-[22px] font-extrabold leading-tight text-fg sm:text-[28px]">
+            🎉 Congratulations to <span className="text-lime">{info.congratulation.name}</span>, winner of the {info.congratulation.monthLabel} raffle!
+          </p>
+          <p className="relative mt-1.5 text-sm text-soft sm:text-base">They won a month of Pro. The {info.monthLabel} raffle is open — enter free every day, or from $1.</p>
+        </div>
+      )}
       {/* HERO */}
       <section className="relative grid grid-cols-1 items-center gap-10 pb-14 pt-8 sm:pt-14 md:grid-cols-[1.1fr_.9fr]">
         <div className="flex min-w-0 animate-fadeup flex-col gap-5">
@@ -169,7 +178,7 @@ export default function RaffleClient() {
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-muted">
             <span><b className="font-mono text-lg text-fg tabular-nums">{info ? nf.format(info.entries) : '–'}</b> entries this month</span>
             <span><b className="font-mono text-lg text-fg tabular-nums">{info ? nf.format(info.entrants) : '–'}</b> {info?.entrants === 1 ? 'person' : 'people'} entered</span>
-            {info?.lastWinner && <span>Last winner: <b className="text-fg">{info.lastWinner.name}</b> ({info.lastWinner.monthLabel})</span>}
+            {info?.pastWinners?.length ? <span>Past winners: {info.pastWinners.map((w, i) => <span key={w.month}>{i ? ' · ' : ''}<b className="text-fg">{w.name}</b> ({w.monthLabel})</span>)}</span> : null}
           </div>
         </div>
         <PrizeTicket />

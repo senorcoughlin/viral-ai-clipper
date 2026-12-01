@@ -139,3 +139,42 @@ test('awarding a raffle winner grants 31 days of Pro and emails the winner and t
   assert.equal(sent.length, 2);
   globalThis.fetch = prev;
 });
+
+test('public winner names never include a full email, and the banner stays dark until a fresh winner exists', async () => {
+  assert.equal(R.publicDisplayName('Jane Doe', 'jane@example.com'), 'Jane D.');
+  assert.equal(R.maskEmail('jonathan@example.com'), 'jo***@');
+  assert.equal(R.publicDisplayName('', 'jonathan@example.com'), 'jo***@');
+  assert.equal(R.publicDisplayName('jane@secret.com', 'jane@secret.com'), 'ja***@');
+  assert.equal(R.publicDisplayName('  ', ''), 'A lucky entrant');
+
+  // No winner stored for an unused month range around Feb 2026 — nothing public.
+  const emptyNow = Date.UTC(2026, 1, 10, 15);
+  const empty = await R.publicWinnerState(emptyNow);
+  assert.equal(empty.congratulation, null);
+  assert.equal(empty.lastWinner, null);
+  assert.deepEqual(empty.pastWinners, []);
+
+  // A drawn winner in August 2025 (outside other tests' months): banner is on for 7 days, then past-winners only.
+  const month = '2025-08';
+  await R.addEntry(month, { id: 'free:aug', kind: 'free', name: 'Casey Winner', email: 'casey.winner@example.com', votes: 1, amountCents: 0 });
+  const drawnAt = Date.UTC(2025, 8, 1, 3, 10);
+  const d = await R.drawMonth(month, { now: drawnAt });
+  assert.equal(d.already, false);
+  assert.equal(d.winner.winner.email, 'casey.winner@example.com');
+
+  const fresh = await R.publicWinnerState(drawnAt + 3600e3);
+  assert.ok(fresh.congratulation);
+  assert.equal(fresh.congratulation.name, 'Casey W.');
+  assert.equal(fresh.congratulation.monthLabel, 'August 2025');
+  assert.equal(fresh.congratulation.fresh, true);
+  assert.equal(fresh.lastWinner.name, 'Casey W.');
+  const blob = JSON.stringify(fresh);
+  assert.equal(blob.includes('casey.winner@example.com'), false);
+  assert.equal(blob.includes('@example.com'), false);
+
+  const stale = await R.publicWinnerState(drawnAt + R.WINNER_BANNER_MS + 1000);
+  assert.equal(stale.congratulation, null);
+  assert.equal(stale.lastWinner.name, 'Casey W.');
+  assert.equal(stale.lastWinner.fresh, false);
+  assert.equal(stale.pastWinners.some((w) => w.month === '2025-08' && w.name === 'Casey W.'), true);
+});
