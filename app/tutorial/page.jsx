@@ -2,8 +2,9 @@ import Link from 'next/link';
 import { LIMIT_COPY } from '../../lib/limits';
 
 export const metadata = {
-  title: 'Tutorial · Viral AI Clipper',
-  description: 'How to turn a YouTube video into clips in four steps.',
+  title: 'Tutorial: Turn a Video into Viral Clips',
+  description: 'Beginner tutorial: turn a YouTube video into captioned TikTok, Reels and Shorts clips in four steps, then find a clipping program and post.',
+  alternates: { canonical: '/tutorial' },
 };
 
 const JOURNEY = [

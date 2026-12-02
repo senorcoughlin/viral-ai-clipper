@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { trackConversion } from '../lib/conversions';
+import ShareApp from './ShareApp';
 
 // "Invite friends" card: shows the signed-in user's referral link with a copy button.
 export default function ReferralCard({ compact = false }) {
@@ -29,6 +30,7 @@ export default function ReferralCard({ compact = false }) {
       ) : d ? (
         <p className="mt-2 text-xs text-muted">Sign in with your email to get your invite link.</p>
       ) : null}
+      {d && !compact && <ShareApp link={d.signedIn && d.link ? d.link : undefined} credits={n} surface="card" />}
       {d?.signedIn && d.count > 0 && <p className="mt-2 text-xs text-lime">{d.count} friend{d.count === 1 ? '' : 's'} joined with your link.</p>}
     </div>
   );

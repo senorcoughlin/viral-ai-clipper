@@ -1,6 +1,7 @@
 'use client';
 import FeedbackNudge from '../components/FeedbackNudge';
 import ReferralCard from '../components/ReferralCard';
+import ShareApp from '../components/ShareApp';
 
 import { useState, useEffect, useRef, Suspense } from 'react';
 import SeeItWork from '../components/SeeItWork';
@@ -96,6 +97,12 @@ const GUIDES = [
   ['/podcast-to-shorts', 'Podcast to Shorts'],
   ['/how-to-clip-twitch-streams', 'Clip Twitch streams'],
   ['/opus-clip-alternative', 'Opus Clip alternative'],
+  ['/tiktok-clip-maker', 'TikTok clip maker'],
+  ['/instagram-reels-clip-maker', 'Reels maker'],
+  ['/kick-clip-maker', 'Clip Kick streams'],
+  ['/long-video-to-short-clips', 'Long video to clips'],
+  ['/auto-captions-for-short-videos', 'Auto captions'],
+  ['/viral-hook-examples', 'Viral hook examples'],
   ['/tutorial', 'Beginner tutorial'],
   ['/monetize', 'Earn with clips'],
   ['/tools', 'More AI tools'],
@@ -1047,6 +1054,7 @@ function HomeInner({ studio = false }) {
                 </div>
               )}
               {justFinished && !isProcessing && !lastWasExample && <FeedbackNudge />}
+              {justFinished && !isProcessing && !lastWasExample && clips.some(c => c.videoUrl) && <ShareApp surface="after_clips" dismissible fetchRef />}
               {notice && !isProcessing && (
                 <p role="status" className="rounded-card border border-line2 bg-surface p-3 text-sm text-soft">{notice}</p>
               )}

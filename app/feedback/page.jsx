@@ -1,6 +1,6 @@
 import SimpleHeader from '../../components/SimpleHeader';
 import FeedbackForm from '../../components/FeedbackForm';
-export const metadata = { title: 'Feedback – Viral AI Clipper', description: 'Tell us what to fix or build next.' };
+export const metadata = { title: 'Feedback', description: 'Tell us what to fix or build next in Viral AI Clipper.', alternates: { canonical: '/feedback' } };
 export default function Feedback() {
   return (
     <main className="min-h-screen bg-ink text-fg">

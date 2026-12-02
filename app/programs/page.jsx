@@ -1,6 +1,6 @@
 import SimpleHeader from '../../components/SimpleHeader';
 
-export const metadata = { title: 'Clipping programs | Viral AI Clipper' };
+export const metadata = { title: 'Paid Clipping Programs and Campaigns', description: 'Where clippers find paid clipping campaigns and official creator clip programs, plus what to check before you join.', alternates: { canonical: '/programs' } };
 
 const PROGRAMS = [
   { name: 'Whop Content Rewards', url: 'https://whop.com/content-rewards/', kind: 'Paid clipping campaigns',
