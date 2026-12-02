@@ -55,10 +55,12 @@ export default function ShareApp({ link: linkProp, credits: creditsProp, surface
   );
   if (surface === 'card') return <div className="mt-3">{buttons}</div>;
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-card border border-line2 bg-surface p-3 text-sm text-soft">
-      <span className="min-w-0 flex-1">Know a creator who would use this? {isRef ? `Share your link and you both get ${credits} free credits when they sign up.` : 'Share Viral AI Clipper with them.'}</span>
+    <div className="flex flex-col gap-2.5 rounded-card border border-line2 bg-surface p-3 text-sm text-soft">
+      <div className="flex items-start gap-3">
+        <span className="min-w-0 flex-1">Know a creator who would use this? {isRef ? `Share your link and you both get ${credits} free credits when they sign up.` : 'Share Viral AI Clipper with them.'}</span>
+        {dismissible && <button type="button" onClick={dismiss} aria-label="Dismiss" className="shrink-0 px-1 text-muted hover:text-fg">✕</button>}
+      </div>
       {buttons}
-      {dismissible && <button type="button" onClick={dismiss} aria-label="Dismiss" className="px-1 text-muted hover:text-fg">✕</button>}
     </div>
   );
 }

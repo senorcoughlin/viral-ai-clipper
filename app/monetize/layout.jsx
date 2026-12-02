@@ -1,6 +1,6 @@
 export const metadata = {
-  title: 'Monetize Your Clips',
-  description: ' Paid Programs, Rules and Checks:How to earn from clips: join clipping campaigns, check permission, make clips transformative, credit creators and run a pre-upload check.',
+  title: 'Monetize Your Clips: Paid Programs, Rules and Checks',
+  description: 'How to earn from clips: join clipping campaigns, check permission, make clips transformative, credit creators and run a pre-upload check.',
   alternates: { canonical: '/monetize' },
 };
 
