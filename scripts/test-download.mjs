@@ -609,3 +609,101 @@ test('toRenderUrl: non-Blob and public Blob URLs pass through; a presign failure
     assert.ok(m.verifyMedia(q.get('u'), q.get('x'), q.get('s')));
   } finally { if (saved) process.env.BLOB_READ_WRITE_TOKEN = saved; }
 });
+
+test('slicePullConc caps workers so typical slices fit the tmp budget', () => {
+  assert.equal(slices.slicePullConc(0, 12), 12);
+  assert.equal(slices.slicePullConc(200e6, 12, 80e6), 1);
+  assert.equal(slices.slicePullConc(512e6, 12, 80e6), 4);
+  assert.equal(slices.slicePullConc(900e6, 3, 80e6), 3);
+});
+
+test('fetchSlices treats a full disk as noSpace and keeps slices already pulled', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'vac-sl-'));
+  const plan = slices.planSlices(1500, 30, 360);
+  const env = fakeSliceEnv();
+  const realDownload = env.download;
+  let n = 0;
+  env.download = async (u, file) => {
+    n += 1;
+    if (n > 1) { const e = new Error('not enough temporary disk space for this source'); e.tooBig = true; e.noSpace = true; throw e; }
+    return realDownload(u, file);
+  };
+  const r = await slices.fetchSlices({ videoUrl: 'u', ytId: 'abc', fmt: '240', plan, dir, deadline: Date.now() + 60000, conc: 1, minPullMs: 0, deferBlob: false, ...env });
+  assert.equal(r.stats.noSpace, true);
+  assert.equal(r.files.size, 1);
+  assert.ok(r.missing.length >= 1);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('startDownloadApiJob sends start_time and end_time for slices', async () => {
+  process.env.YT_DOWNLOAD_API_KEY = process.env.YT_DOWNLOAD_API_KEY || 'test-key-not-real';
+  const mod = await import('../lib/downloader.js?sdaj=' + Date.now());
+  const orig = globalThis.fetch;
+  let seen = '';
+  globalThis.fetch = async (url) => {
+    seen = String(url);
+    return jsonResponse(200, { success: true, id: 'job1', progress_url: 'https://p.example/progress?id=job1' });
+  };
+  try {
+    const p = await mod.startDownloadApiJob('https://www.youtube.com/watch?v=abc', { format: '240', startTime: 360, endTime: 780 });
+    assert.equal(p, 'https://p.example/progress?id=job1');
+    const q = new URL(seen).searchParams;
+    assert.equal(q.get('start_time'), '360');
+    assert.equal(q.get('end_time'), '780');
+    assert.equal(q.get('format'), '240');
+    assert.ok(q.get('url').includes('watch?v=abc'));
+  } finally { globalThis.fetch = orig; }
+});
+
+test('youtubeJobFns falls back to the prepaid download API after RapidAPI gives up', async () => {
+  process.env.YT_RAPIDAPI_KEY = process.env.YT_RAPIDAPI_KEY || 'test-rapid-key';
+  process.env.YT_DOWNLOAD_API_KEY = process.env.YT_DOWNLOAD_API_KEY || 'test-key-not-real';
+  const mod = await import('../lib/downloader.js?yjf=' + Date.now());
+  const orig = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('youtube-info-download-api') && u.includes('ajax/download.php')) {
+      return jsonResponse(200, { success: true, progress_url: 'https://p.example/progress?id=rapid1' });
+    }
+    if (u.includes('progress?id=rapid1')) return jsonResponse(200, { success: 0, progress: 1000, text: 'Unable to prepare streaming download link.' });
+    if (u.includes('savenow.to') && u.includes('ajax/download.php')) {
+      return jsonResponse(200, { success: true, id: 'api1', progress_url: 'https://p.example/progress?id=api1' });
+    }
+    if (u.includes('progress?id=api1')) return jsonResponse(200, { success: 1, download_url: 'https://cdn.example/ok.mp4', progress: 1000 });
+    return jsonResponse(500, { message: 'unexpected' });
+  };
+  try {
+    const jobs = mod.youtubeJobFns('https://www.youtube.com/watch?v=abc');
+    const p1 = await jobs.start({ format: '240', startTime: 0, endTime: 420 });
+    await assert.rejects(() => jobs.poll(p1, 8000, 10), (e) => /Unable to prepare/.test(e.message));
+    const p2 = await jobs.start({ format: '240', startTime: 0, endTime: 420 });
+    assert.equal(p2, 'https://p.example/progress?id=api1');
+    assert.equal(await jobs.poll(p2, 8000, 10), 'https://cdn.example/ok.mp4');
+  } finally { globalThis.fetch = orig; }
+});
+
+test('youtubeJobFns does not fall back on a duration-limit refusal', async () => {
+  process.env.YT_RAPIDAPI_KEY = process.env.YT_RAPIDAPI_KEY || 'test-rapid-key';
+  process.env.YT_DOWNLOAD_API_KEY = process.env.YT_DOWNLOAD_API_KEY || 'test-key-not-real';
+  const mod = await import('../lib/downloader.js?yjf2=' + Date.now());
+  const orig = globalThis.fetch;
+  let apiStarts = 0;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('savenow.to')) { apiStarts += 1; return jsonResponse(200, { success: true, id: 'nope' }); }
+    return jsonResponse(200, { success: false, text: 'Extended duration permission required' });
+  };
+  try {
+    const jobs = mod.youtubeJobFns('https://www.youtube.com/watch?v=abc');
+    await assert.rejects(() => jobs.start({ format: '240', startTime: 0, endTime: 420 }), (e) => e.durationLimit === true);
+    assert.equal(apiStarts, 0);
+  } finally { globalThis.fetch = orig; }
+});
+
+test('isProviderGiveUp matches the provider texts seen in production', async () => {
+  const mod = await import('../lib/downloader.js?ipgu=' + Date.now());
+  assert.equal(mod.isProviderGiveUp(new Error('Failed')), true);
+  assert.equal(mod.isProviderGiveUp(new Error('Unable to prepare streaming download link.')), true);
+  assert.equal(mod.isProviderGiveUp(new Error('download api timeout')), false);
+  assert.equal(mod.isProviderGiveUp(new Error('source fetch 500')), false);
+});

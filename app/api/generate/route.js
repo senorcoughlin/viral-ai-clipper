@@ -51,7 +51,7 @@ import { routeGuard } from '../../../lib/ratelimit';
 import { waitUntil } from '@vercel/functions';
 import { ytSourceMaxSec } from '../../../lib/downloader';
 import { resolveYoutubeSecs } from '../../../lib/ytinfo';
-import { youtubeDownloader, youtubeInfoDuration, rapidEnabled, downloadApiEnabled, downloaderEnabled, downloadViaRapid, startRapidJob, pollRapidJob, rapidDown, isFacebookUrl, resolveFacebookUrl, downloadFacebookViaApi, remoteSize, isDurationLimitError } from '../../../lib/downloader';
+import { youtubeDownloader, youtubeInfoDuration, rapidEnabled, downloadApiEnabled, downloaderEnabled, downloadViaRapid, startRapidJob, pollRapidJob, youtubeJobFns, rapidDown, isFacebookUrl, resolveFacebookUrl, downloadFacebookViaApi, remoteSize, isDurationLimitError } from '../../../lib/downloader';
 import { downloadToFile, probeRemoteDuration, probeDuration, localTranscript, segmentToBlob, clipAudio, localFfmpegAvailable, sweepStaleTmp, tmpBudget, audioFormMeta, isValidAudioBuffer, isGroqQuotaError } from '../../../lib/localprep';
 import { fetchYoutubeSubtitles, subtitlesEnabled } from '../../../lib/subtitles';
 import { reserveAudioSec, releaseAudioSec } from '../../../lib/groqbudget';
@@ -318,6 +318,7 @@ const GROQ_MAX_BYTES = 25 * 1024 * 1024;
 async function audioTranscript(url, timeoutMs, direct = false) {
   const rio = process.env.RENDERIO_API_KEY;
   if (!rio || !process.env.GROQ_API_KEY) return EMPTY_TRANSCRIPT;
+  if (!url || typeof url !== 'string') return EMPTY_TRANSCRIPT;
   const t0 = Date.now();
   const audioUrl = await renderioRun({
     [direct ? 'input_files' : 'input_urls']: { in_video: url },
@@ -354,6 +355,7 @@ async function faceCropFor(url, start, len, timeoutMs = 45000, direct = false, h
   const rio = process.env.RENDERIO_API_KEY;
   const gkey = process.env.GEMINI_API_KEY;
   if (!rio || !gkey) return null;
+  if (!url || typeof url !== 'string') return null;
   try {
     const t0 = Date.now();
     const sheetUrl = await renderioRun({
@@ -1000,6 +1002,7 @@ export async function POST(request) {
       };
       const hb = jobId ? setInterval(() => { beatJob(jobId); }, 20000) : null; // 1 Redis command per beat; stale after 90s
       const work = withMeter(meter, async () => {
+      const ytJobs = youtubeJobFns(videoUrl);
       // Watchdog: if the run would outlive the function, end it cleanly (refund + clear message)
       // instead of being killed and showing up as a lost run.
       watchdog = setTimeout(async () => {
@@ -1262,18 +1265,22 @@ export async function POST(request) {
             // (Measured from the request start, which is what the watchdog and the 300s limit use.)
             const deadline = reqStart + (canHop ? RUN_BUDGET_MS - 30000 : Math.min(RUN_BUDGET_MS - 150000, 120000));
             send({ type: 'status', step: 'download', pct: 8, parts: plan.slices.length, hop, label: 'Loading video…' });
-            const start = (o) => startRapidJob(videoUrl, o);
+            const start = (o) => ytJobs.start(o);
             let got = null;
             try {
               // On the last hop, read the slices already saved in Blob even if one is still missing, so the run
               // continues with a partial set instead of giving up with every slice deferred.
-              got = await fetchSlices({ videoUrl, ytId, fmt, plan, dir: ctx.dir, deadline, start, poll: pollRapidJob, maxBytes: ctx.tmpCap, deferBlob: canHop,
+              got = await fetchSlices({ videoUrl, ytId, fmt, plan, dir: ctx.dir, deadline, start, poll: ytJobs.poll, maxBytes: ctx.tmpCap, deferBlob: canHop,
                 blobHeaders: { Authorization: `Bearer ${process.env.BLOB_READ_WRITE_TOKEN}` },
                 onProgress: (s) => {
                   const pct = s.total ? Math.min(85, Math.round(8 + 72 * s.have / s.total)) : 8;
                   send({ type: 'status', step: 'download', pct, have: s.have, parts: s.total, hop, label: `Loading video… ${s.have} of ${s.total} parts` });
                 } });
-            } catch (e) { console.warn('slices failed', e?.message); }
+            } catch (e) {
+              console.warn('slices failed', e?.message);
+              // A full /tmp in this invocation: a fresh hop has a clean disk and can keep going.
+              if (e?.tooBig && canHop) { await handOff(); return; }
+            }
             const have = got?.files?.size || 0;
             const minHave = Math.min(2, plan.slices.length);
             if (got?.stats?.durationLimit && have < minHave) {
@@ -1291,6 +1298,7 @@ export async function POST(request) {
             // outright, a fresh invocation fails the same way (this used to chain hops every ~2s
             // until Vercel's loop protection answered 508).
             const inFlight = (got?.stats?.pending || 0) + (got?.stats?.deferred || 0);
+            if (got?.stats?.noSpace && got.missing.length && canHop) { await handOff(); return; }
             if (got && got.missing.length && canHop && (have < plan.slices.length) && (inFlight > 0 || have === 0 && !got.stats?.failed)) { await handOff(); return; }
             if (!got || have < minHave) {
               console.warn('slices incomplete; giving up', { ytId, hop, missing: got?.missing?.length ?? -1, have, n: plan.slices.length, failed: got?.stats?.failed || 0, pending: got?.stats?.pending || 0 });
@@ -1312,7 +1320,9 @@ export async function POST(request) {
             const t1 = Date.now();
             if (!cachedTr) ctx.localAudio = await buildSliceAudio(plan, got.files, path.join(ctx.dir, 'audio.mp3')).catch((e) => { console.warn('slice audio failed', e?.message); return null; });
             ctx.sliced = { plan, files: got.files, fmt };
-            ctx.local = got.files.get(0);
+            // Any available slice is enough to take the local path. Using only k=0 skipped
+            // local rendering whenever the first slice was the one still missing.
+            ctx.local = got.files.get(0) || [...got.files.values()][0] || null;
             ctx.sourceSec = plan.dur;
             console.log('sliced source', { ytId, fmt, parts: plan.slices.length, hop, audioMs: Date.now() - t1, ms: Date.now() - startedAt });
           } else if (ytId && youtubeDownloader() && ctx.dir && localFfmpegAvailable()) {
@@ -1386,7 +1396,7 @@ export async function POST(request) {
             const segments = parts.flatMap(p => p.segments);
             return { text: segments.map(x => x.text).join(' '), segments };
           });
-      } else if (!cachedTr && ctx.local) {
+      } else if (!cachedTr && (ctx.local || ctx.localAudio)) {
         // YouTube captions (RapidAPI) first; Groq Whisper (hourly quota) then Gemini as fallbacks.
         audioP = (ctx.subsP || Promise.resolve(EMPTY_TRANSCRIPT)).then(sub => sub?.segments?.length
           ? sub
@@ -1509,13 +1519,13 @@ export async function POST(request) {
         if (ctx.resumeHq) console.log('hq resume', { hop, clips: base.length });
         await Promise.all(base.map(async (c) => {
           if (autoSubtitles !== false && !c._presetWords) c._presetWords = wordsInWindow(ctx.transcript, Number(c.startSec || 0), L);
-          if (!c._hq) c._hq = await startHqJobs({ start: (o) => startRapidJob(videoUrl, o), clipStart: Number(c.startSec || 0), len: L, dur: ctx.sourceSec });
+          if (!c._hq) c._hq = await startHqJobs({ start: (o) => ytJobs.start(o), clipStart: Number(c.startSec || 0), len: L, dur: ctx.sourceSec });
         }));
         const finalHop = !canHop;
         ctx.hqDeadline = reqStart + RUN_BUDGET_MS - Number(process.env.HQ_RENDER_RESERVE_MS || 110000);
         send({ type: 'status', step: 'cutting', total: base.length });
         const results = await Promise.all(base.map((c, i) => fetchHqClip({ hq: c._hq, clipStart: Number(c.startSec || 0), len: L, dir: ctx.dir, tag: `${i}`,
-          deadline: ctx.hqDeadline, poll: pollRapidJob, start: (o) => startRapidJob(videoUrl, o) })
+          deadline: ctx.hqDeadline, poll: ytJobs.poll, start: (o) => ytJobs.start(o) })
           .catch((e) => { console.warn('hq cut not ready', { i, hop, timeout: !!e?.timeout, err: String(e?.message || e).slice(0, 160) }); return { err: e }; })));
         const waiting = results.some(r => r.err?.timeout);
         if (waiting && !finalHop) {
