@@ -19,8 +19,10 @@ import { renderioRun, renderioRunRetry, isTransientRenderioError, renderioCut, l
 import { renderioLeft, CAPACITY_MESSAGE } from '../../../lib/capacity';
 import { toRenderUrl, isBlobUrl, toFetchable } from '../../../lib/media';
 import { geminiGenerate } from '../../../lib/gemini';
+import { scoreWithGroq } from '../../../lib/groq';
+import { buildScorePrompt, normalizeClips } from '../../../lib/scoreprompt';
 import { parseScoreJson } from '../../../lib/scoreparse';
-import { newMeter, withMeter, meterGemini, meterWhisper, saveRun } from '../../../lib/metrics';
+import { newMeter, withMeter, meterGemini, meterGroq, meterWhisper, saveRun } from '../../../lib/metrics';
 
 // Longest source we accept for a single-file pull. Sliced YouTube runs use processWindowSec
 // (see lib/limits.js: first 2 hours free, full 3 hours paid) and process a bounded prefix instead of failing.
@@ -198,27 +200,28 @@ function cleanReasons(r) {
   return Object.keys(out).length ? out : null;
 }
 
+// Clip picking order: Groq (free tier) first, then Gemini, then the caller's heuristic picks.
+async function scoreMoments(transcript, videoUrl, format, style, length, count = 1) {
+  try {
+    const g = await scoreWithGroq(transcript, { videoUrl, format, style, length, count });
+    if (g?.clips?.length) {
+      for (const u of g.usage || []) meterGroq('score', u);
+      return { clips: g.clips };
+    }
+  } catch (e) {
+    console.warn('groq scoring error', e?.message);
+  }
+  return scoreWithGemini(transcript, videoUrl, format, style, length, count);
+}
+
 async function scoreWithGemini(transcript, videoUrl, format, style, length, count = 1) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return null;
   const timed = !!transcript?.segments?.length;
-  const prompt = `You are a top short-form editor who has studied what gets replayed and shared on TikTok, Reels and Shorts.
-From this ${timed ? 'timestamped ' : ''}transcript, pick the ${count} best self-contained moments of about ${length} seconds.
-
-How to choose:
-- The first 1-2 seconds must be a hook: a bold claim, a question, a number, a contradiction, or the middle of a story. Never start on "so", "um", "and", or a sentence that needs earlier context.
-- Each clip must make sense with zero context and end on a complete thought, punchline, or payoff. Cut before the next topic starts.
-- Prefer concrete, emotional, surprising, or contrarian moments over summaries and transitions.
-- Score 1-99 for how likely this clip is to stop the scroll and get shared. Be honest: most moments are 60-80. Reserve 90+ for exceptional ones.
-${timed ? `- startSec MUST be a second where a sentence begins, taken from the [mm:ss] markers (convert to seconds). Do not invent times outside the transcript range.` : ''}
-Return ONLY valid JSON with ${count} clip${count === 1 ? '' : 's'}, ranked best first:
-{"clips":[{"title":"short punchy title","hook":"on-screen hook, under 8 words","hooks":["hook a","hook b","hook c"],"caption":"post caption with a CTA","hashtags":"#tag1 #tag2 #tag3","bestTime":"Tue 7pm","score":72,"startSec":<number>,"endSec":<startSec + ${length}>,"reason":"one sentence on why this moment works","reasons":{"hook":"under 10 words on the opening","pacing":"under 10 words on pacing","clarity":"under 10 words on whether it makes sense without context","emotion":"under 10 words on the emotion or CTA payoff"}}]}
-Clips must not overlap. startSec/endSec are seconds from the start of the video.
-Video: ${videoUrl}
-Format: ${format}
-Style: ${style}
-Transcript:
-${timed ? timestampedTranscript(transcript) : String(transcript?.text || transcript || '').slice(0, 14000)}`;
+  const prompt = buildScorePrompt({
+    transcriptText: timed ? timestampedTranscript(transcript) : String(transcript?.text || transcript || '').slice(0, 14000),
+    timed, count, length, videoUrl, format, style,
+  });
   try {
     const g = await geminiGenerate({
       contents: [{ parts: [{ text: prompt }] }],
@@ -230,9 +233,7 @@ ${timed ? timestampedTranscript(transcript) : String(transcript?.text || transcr
     const text = (data?.candidates?.[0]?.content?.parts || []).filter(p => !p.thought && p.text).map(p => p.text).join('');
     const parsed = parseScoreJson(text);
     if (!Array.isArray(parsed?.clips)) { console.warn('gemini no clips', data?.candidates?.[0]?.finishReason, text.slice(0, 200)); return null; }
-    parsed.clips = parsed.clips
-      .filter(c => c && typeof c === 'object')
-      .map(c => ({ ...c, reasons: cleanReasons(c.reasons), startSec: Math.max(0, Number(c.startSec) || 0), score: (() => { let n = Number(c.score); if (n > 0 && n <= 10) n *= 10; return Math.min(99, Math.max(1, Math.round(n) || 60)); })() }));
+    parsed.clips = normalizeClips(parsed.clips);
     console.log('gemini scores', parsed.clips.map(c => [c.startSec, c.score]));
     return parsed.clips.length ? parsed : null;
   } catch (e) {
@@ -1473,7 +1474,7 @@ export async function POST(request) {
       let scored = ctx.resumeHq?.clips?.length ? { clips: ctx.resumeHq.clips } : null;
       if (whole && !scored) {
         // No highlight picking: one clip from 0s for the whole length. One Gemini call only for title/caption.
-        const r = ctx.transcript?.text ? await scoreWithGemini(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, 1).catch(() => null) : null;
+        const r = ctx.transcript?.text ? await scoreMoments(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, 1).catch(() => null) : null;
         const g = r?.clips?.[0] || {};
         scored = { clips: [{ ...g, title: g.title || 'Full video', startSec: 0, whole: true, ...(g.score ? {} : heuristicScore(0)) }] };
       }
@@ -1501,7 +1502,14 @@ export async function POST(request) {
           const lo = tr.segments[0].start, hi = tr.segments[tr.segments.length - 1].end;
           return (r?.clips || []).filter(c => c.startSec >= lo - 5 && c.startSec <= hi);
         };
-        const all = (await Promise.all(parts.map(scoreChunk))).flat()
+        // Groq first, over the whole transcript: it splits it into free-tier-sized windows itself
+        // (a handful of calls for the whole run instead of one per 20-minute chunk). Gemini per chunk only if Groq can't.
+        let groqPicks = null;
+        try {
+          const g = await scoreWithGroq(ctx.transcript, { videoUrl, format: clipFormat, style: aiStyle, length: clipLength, count });
+          if (g?.clips?.length) { for (const u of g.usage || []) meterGroq('score', u); groqPicks = g.clips; }
+        } catch (e) { console.warn('groq scoring error', e?.message); }
+        const all = (groqPicks || (await Promise.all(parts.map(scoreChunk))).flat())
           .map(c => ({ ...c, startSec: Math.max(winStartS, Math.min(Number(c.startSec) || 0, winEnd - clipLength)) }))
           .sort((a, b) => (b.score || 0) - (a.score || 0));
         const picked = [];
@@ -1511,14 +1519,14 @@ export async function POST(request) {
         }
         scored = picked.length ? { clips: picked } : null;
       } else {
-        scored = ctx.transcript?.text ? await scoreWithGemini(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, count) : null;
+        scored = ctx.transcript?.text ? await scoreMoments(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, count) : null;
         if (!scored && ctx.transcript?.text && Date.now() - startedAt < 170000) {
-          scored = await scoreWithGemini(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, count); // one retry
+          scored = await scoreMoments(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, count); // one retry
         }
       }
       // Only a real scoring failure is alert-worthy; no transcript is an expected fallback (log only).
       if (!scored?.clips?.length) {
-        if (ctx.transcript?.text) reportError('generate:score', new Error('Gemini scoring failed twice; used heuristic scores'), videoUrl).catch(() => {});
+        if (ctx.transcript?.text) reportError('generate:score', new Error('Groq and Gemini scoring both failed; used heuristic scores'), videoUrl).catch(() => {});
         else console.warn('generate: no transcript; used heuristic scores', videoUrl);
       }
       const base = scored?.clips?.length ? scored.clips.slice(0, count).map(c => ({ ...c, scored: true })) : unscoredClips(count);

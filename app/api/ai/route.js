@@ -5,6 +5,7 @@ import { NextResponse } from 'next/server';
 import { routeGuard } from '../../../lib/ratelimit';
 
 import { geminiGenerate } from '../../../lib/gemini';
+import { groqChat } from '../../../lib/groq';
 
 const TOOLS = {
   hooks: 'Generate 8 short viral hooks (under 12 words) for TikTok/Reels/Shorts. Return a JSON array of strings only.',
@@ -26,11 +27,20 @@ export async function POST(request) {
   if (!instruction || !String(input || '').trim()) {
     return NextResponse.json({ success: false, message: 'Missing tool or input' }, { status: 400 });
   }
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) return NextResponse.json({ success: false, message: 'AI key missing' }, { status: 500 });
+  if (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY) return NextResponse.json({ success: false, message: 'AI key missing' }, { status: 500 });
 
   const prompt = `${instruction}\n\nTopic or text:\n${String(input).slice(0, 4000)}`;
   try {
+    // Groq (free tier) first; Gemini only if Groq can't answer.
+    const q = await groqChat({ prompt, maxTokens: 1400, temperature: 0.7, timeoutMs: 15000, perCallMs: 12000, label: 'groq ai', json: false,
+      accept: (t) => { try { return !!JSON.parse(t.match(/\{[\s\S]*\}|\[[\s\S]*\]/)[0]); } catch { return false; } } });
+    if (q.ok) {
+      try {
+        const m = q.text.match(/\{[\s\S]*\}|\[[\s\S]*\]/);
+        return NextResponse.json({ success: true, tool, result: JSON.parse(m[0]) });
+      } catch {}
+    }
+    if (!process.env.GEMINI_API_KEY) return NextResponse.json({ success: false, message: 'AI request failed', detail: String(q.error || '').slice(0, 400) }, { status: 502 });
     const g = await geminiGenerate({
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.7, maxOutputTokens: 1200 },

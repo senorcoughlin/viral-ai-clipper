@@ -34,11 +34,12 @@ export default async function ScoreDashboard({ searchParams }) {
   const mean = sorted.reduce((a, b) => a + b, 0) / (sorted.length || 1);
 
   // Usage totals from per-run meters (raw counts; prices only if env unit costs are set).
-  const t = { jobs: 0, jobMs: 0, jobBytes: 0, failedJobs: 0, gCalls: 0, gIn: 0, gOut: 0, gThink: 0, wSec: 0, wCalls: 0 };
+  const t = { jobs: 0, jobMs: 0, jobBytes: 0, failedJobs: 0, gCalls: 0, qCalls: 0, qIn: 0, qOut: 0, gIn: 0, gOut: 0, gThink: 0, wSec: 0, wCalls: 0 };
   for (const r of live) {
     const m = r.meter || {};
     for (const j of m.renderio || []) { t.jobs++; t.jobMs += j.ms || 0; t.jobBytes += j.bytes || 0; if (String(j.kind).includes('failed')) t.failedJobs++; }
     for (const g of m.gemini || []) { t.gCalls++; t.gIn += g.prompt || 0; t.gOut += g.out || 0; t.gThink += g.thoughts || 0; }
+    for (const q of m.groq || []) { t.qCalls++; t.qIn += q.prompt || 0; t.qOut += q.out || 0; }
     t.wSec += m.whisperSec || 0; t.wCalls += m.whisperCalls || 0;
   }
   const liveClips = live.reduce((a, r) => a + (r.clips?.length || 0), 0);
@@ -86,6 +87,8 @@ export default async function ScoreDashboard({ searchParams }) {
             <Row k="RenderIO failed jobs" total={fmt(t.failedJobs, 0)} run={fmt(per(t.failedJobs, live.length), 2)} clip="" />
             <Row k="RenderIO output MB (when reported)" total={fmt(t.jobBytes / 1e6)} run={fmt(per(t.jobBytes / 1e6, live.length))} clip={fmt(per(t.jobBytes / 1e6, liveClips))} />
             <Row k="Gemini calls" total={fmt(t.gCalls, 0)} run={fmt(per(t.gCalls, live.length))} clip={fmt(per(t.gCalls, liveClips))} />
+            <Row k="Groq calls (free tier)" total={fmt(t.qCalls, 0)} run={fmt(per(t.qCalls, live.length))} clip={fmt(per(t.qCalls, liveClips))} />
+            <Row k="Groq tokens (in+out)" total={fmt(t.qIn + t.qOut, 0)} run={fmt(per(t.qIn + t.qOut, live.length), 0)} clip={fmt(per(t.qIn + t.qOut, liveClips), 0)} />
             <Row k="Gemini prompt tokens" total={fmt(t.gIn, 0)} run={fmt(per(t.gIn, live.length), 0)} clip={fmt(per(t.gIn, liveClips), 0)} />
             <Row k="Gemini output tokens" total={fmt(t.gOut, 0)} run={fmt(per(t.gOut, live.length), 0)} clip={fmt(per(t.gOut, liveClips), 0)} />
             <Row k="Gemini thinking tokens" total={fmt(t.gThink, 0)} run={fmt(per(t.gThink, live.length), 0)} clip={fmt(per(t.gThink, liveClips), 0)} />
