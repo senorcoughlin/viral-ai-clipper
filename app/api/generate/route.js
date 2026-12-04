@@ -56,7 +56,7 @@ import { downloadToFile, probeRemoteDuration, probeDuration, localTranscript, se
 import { fetchYoutubeSubtitles, subtitlesEnabled } from '../../../lib/subtitles';
 import { reserveAudioSec, releaseAudioSec } from '../../../lib/groqbudget';
 import { jobsEnabled, jobsAvailable, newJobId, createJob, jobWriter, touchJob, beatJob, readJob, validJobId, readContinuation, continueSig, armContinuation, readJobMeta, claimStaleResume, kickResume, refundLostJob, claimKick, kickContinue } from '../../../lib/jobs';
-import { shouldSlice, sliceFormat, planSlices, fetchSlices, buildSliceAudio, sliceFor, startHqJobs, fetchHqClip, SLICE_MAX_HOPS, HQ_FORMATS } from '../../../lib/slices';
+import { shouldSlice, sliceFormat, planSlices, fetchSlices, buildSliceAudio, sliceFor, startHqJobs, fetchHqClip, SLICE_MAX_HOPS, HQ_FORMATS, rescueSlicesViaProxy } from '../../../lib/slices';
 import { refundSlot } from '../../../lib/ratelimit';
 import { getVercelOidcToken } from '@vercel/functions/oidc';
 import { parseStreamUrl, resolveStream, windowPlaylist } from '../../../lib/stream';
@@ -1258,7 +1258,7 @@ export async function POST(request) {
           // Without a local ffmpeg binary, skip local prep and let RenderIO's ffmpeg fetch the source.
           if (ytId && youtubeDownloader() && ctx.dir && !localFfmpegAvailable()) console.error('[ffmpeg] local binary missing; using RenderIO for this run');
           if (ytId && ctx.dir && (await ctx.srcP).sliced) {
-            const plan = ctx.slicePlan;
+            let plan = ctx.slicePlan;
             const fmt = ctx.sliceFmt;
             // With hops left, pull until near the budget and hand off; the last hop must leave
             // room for transcript + cuts, so it only tops up what's missing.
@@ -1300,7 +1300,19 @@ export async function POST(request) {
             const inFlight = (got?.stats?.pending || 0) + (got?.stats?.deferred || 0);
             if (got?.stats?.noSpace && got.missing.length && canHop) { await handOff(); return; }
             if (got && got.missing.length && canHop && (have < plan.slices.length) && (inFlight > 0 || have === 0 && !got.stats?.failed)) { await handOff(); return; }
-            if (!got || have < minHave) {
+            // Every slice refused outright by the provider (no job still preparing): pull the light
+            // source once through the residential proxy instead of failing the run.
+            if ((!got || have < minHave) && !got?.stats?.durationLimit && (!got || (got.stats?.failed && !got.stats?.pending))) {
+              send({ type: 'status', step: 'download', pct: 10, hop, label: 'Loading video (backup route)…' });
+              const rescued = await rescueSlicesViaProxy({ videoUrl, plan, fmt, dir: ctx.dir, jobId: jobId || ytId, maxBytes: ctx.tmpCap,
+                deadline: reqStart + RUN_BUDGET_MS - 150000, allowed: proxyAllowed, fetchSource: downloadViaProxyFallback })
+                .catch((e) => { console.warn('proxy rescue failed', redactProxy(e?.message)); return null; });
+              if (rescued) {
+                for (const f of (got?.files?.values?.() || [])) await fs.rm(f, { force: true }).catch(() => {});
+                plan = rescued.plan; ctx.slicePlan = plan; got = rescued.got;
+              }
+            }
+            if (!got || (got.files?.size || 0) < Math.min(2, plan.slices.length)) {
               console.warn('slices incomplete; giving up', { ytId, hop, missing: got?.missing?.length ?? -1, have, n: plan.slices.length, failed: got?.stats?.failed || 0, pending: got?.stats?.pending || 0 });
               try { await fs.rm(ctx.dir, { recursive: true, force: true }); } catch {}
               await refundUsage();
@@ -1315,7 +1327,7 @@ export async function POST(request) {
               send({ type: 'status', step: 'download', pct: Math.round(100 * have / plan.slices.length), have, parts: plan.slices.length, partial: true, label: `Loaded ${have} of ${plan.slices.length} parts — clipping what we have…` });
             }
             // Parts we have are in Blob; a fresh invocation re-reads them in seconds.
-            if (!got.missing.length && Date.now() - startedAt > HANDOFF_AFTER_MS && canHop) { await handOff(); return; }
+            if (!got.missing.length && !plan.rescued && Date.now() - startedAt > HANDOFF_AFTER_MS && canHop) { await handOff(); return; }
 
             const t1 = Date.now();
             if (!cachedTr) ctx.localAudio = await buildSliceAudio(plan, got.files, path.join(ctx.dir, 'audio.mp3')).catch((e) => { console.warn('slice audio failed', e?.message); return null; });

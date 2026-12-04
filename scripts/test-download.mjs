@@ -707,3 +707,47 @@ test('isProviderGiveUp matches the provider texts seen in production', async () 
   assert.equal(mod.isProviderGiveUp(new Error('download api timeout')), false);
   assert.equal(mod.isProviderGiveUp(new Error('source fetch 500')), false);
 });
+
+test('rescueSlicesViaProxy turns one proxied pull into a single whole-source slice', async () => {
+  const { rescueSlicesViaProxy, sliceFor } = await import('../lib/slices.js');
+  const plan = { dur: 1080, sourceDur: 1080, S: 360, ov: 60, slices: [{ k: 0, start: 0, end: 420 }, { k: 1, start: 360, end: 780 }, { k: 2, start: 720, end: 1080 }] };
+  let seen = null;
+  const quiet = { log() {}, warn() {} };
+  const out = await rescueSlicesViaProxy({
+    videoUrl: 'https://www.youtube.com/watch?v=x', plan, fmt: '240', dir: '/tmp', deadline: Date.now() + 120000, maxBytes: 400e6,
+    allowed: async () => true,
+    fetchSource: async (u, o) => { seen = o; return { url: null, bytes: 30e6, file: '/tmp/fake.mp4' }; },
+    probe: async () => 1079.5, log: quiet,
+  });
+  assert.equal(seen.height, 240);
+  assert.equal(seen.endSec, 1080);
+  assert.ok(seen.maxFilesizeMb <= 300 && seen.maxFilesizeMb >= 20);
+  assert.equal(await seen.upload(), null);
+  assert.equal(out.plan.rescued, true);
+  assert.deepEqual(out.plan.slices, [{ k: 0, start: 0, end: 1080 }]);
+  assert.equal(out.got.files.get(0), '/tmp/fake.mp4');
+  assert.equal(out.got.missing.length, 0);
+  const sl = sliceFor(out.plan.slices, 900, 30);
+  assert.equal(sl.k, 0); assert.equal(sl.rel, 900);
+});
+
+test('rescueSlicesViaProxy skips when the proxy is over budget or time is short', async () => {
+  const { rescueSlicesViaProxy } = await import('../lib/slices.js');
+  const plan = { dur: 600, slices: [{ k: 0, start: 0, end: 420 }] };
+  const quiet = { log() {}, warn() {} };
+  let called = 0;
+  const fetchSource = async () => { called++; return { file: '/tmp/x.mp4' }; };
+  assert.equal(await rescueSlicesViaProxy({ videoUrl: 'u', plan, fmt: '360', deadline: Date.now() + 120000, allowed: async () => false, fetchSource, log: quiet }), null);
+  assert.equal(await rescueSlicesViaProxy({ videoUrl: 'u', plan, fmt: '360', deadline: Date.now() + 5000, allowed: async () => true, fetchSource, log: quiet }), null);
+  assert.equal(called, 0);
+});
+
+test('youtubeJobFns reports an empty prepaid wallet instead of "not configured"', async () => {
+  const dl = await import('../lib/downloader.js');
+  dl._resetDownloadApiDownForTests();
+  dl.markDownloadApiDown('Not enough balance');
+  const fns = dl.youtubeJobFns('https://www.youtube.com/watch?v=x');
+  // Force the API branch: RapidAPI key is not set in tests, so start() goes straight to the API check.
+  await assert.rejects(() => fns.start({ startTime: 0, endTime: 60, format: '240' }), (e) => /insufficient_balance/.test(e.message));
+  dl._resetDownloadApiDownForTests();
+});
