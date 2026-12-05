@@ -61,3 +61,14 @@ test('upload fallback copy always offers the MP4 path', () => {
     assert.match(msg, /not counted/i);
   }
 });
+
+test('Xiaohongshu / RedNote links are an unsupported site (blocked, not a failure)', async () => {
+  const { isUnsupportedSite, uploadFallbackMessage, classifyGenError } = await import('../lib/pipeline.js');
+  assert.equal(isUnsupportedSite('http://xhslink.com/o/4FCG6NFF7NX'), true);
+  assert.equal(isUnsupportedSite('https://www.xiaohongshu.com/discovery/item/1'), true);
+  assert.equal(isUnsupportedSite('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), false);
+  assert.equal(isUnsupportedSite('not a url'), false);
+  const why = classifyGenError(Object.assign(new Error(uploadFallbackMessage('unsupported')), { code: 'unsupported_site' }));
+  assert.deepEqual(why, { reason: 'unsupported_site', user: true });
+  assert.equal(classifyGenError(new Error(uploadFallbackMessage('unsupported'))).user, true);
+});

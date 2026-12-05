@@ -64,7 +64,7 @@ import { getVercelOidcToken } from '@vercel/functions/oidc';
 import { parseStreamUrl, resolveStream, windowPlaylist } from '../../../lib/stream';
 import { resolveYoutubeLive, captureLiveWindow } from '../../../lib/ytlive';
 import { proxyAllowed, downloadViaProxyFallback, redactProxy, isProxyBudgetError } from '../../../lib/ytproxy';
-import { processWindowSec, sliceCapFor, uploadFallbackMessage, ytTooLongMessage } from '../../../lib/pipeline';
+import { processWindowSec, sliceCapFor, uploadFallbackMessage, ytTooLongMessage, isUnsupportedSite } from '../../../lib/pipeline';
 import { WHOLE_MAX_SEC, STREAM_MAX_SEC, LIVE_MINUTES } from '../../../lib/limits';
 
 // Stream sources (Twitch/Kick) are transcribed in chunks so multi-hour VODs fit the
@@ -1247,9 +1247,10 @@ export async function POST(request) {
               return;
             }
             const timedOut = /timeout|too slowly|SOURCE_RATE_LIMITED|429/.test(ctx.srcFailed || '');
-            const kind = ytId ? (timedOut ? 'slow' : 'youtube') : isFacebookUrl(videoUrl) ? 'facebook' : 'generic';
+            const unsupported = !ytId && isUnsupportedSite(videoUrl);
+            const kind = ytId ? (timedOut ? 'slow' : 'youtube') : unsupported ? 'unsupported' : isFacebookUrl(videoUrl) ? 'facebook' : 'generic';
             const msg = uploadFallbackMessage(kind);
-            send({ type: 'error', message: ctx.capacity ? CAPACITY_MESSAGE : msg, code: ctx.capacity ? 'capacity' : 'upload_fallback', upload: !ctx.capacity });
+            send({ type: 'error', message: ctx.capacity ? CAPACITY_MESSAGE : msg, code: ctx.capacity ? 'capacity' : unsupported ? 'unsupported_site' : 'upload_fallback', upload: !ctx.capacity });
             send({ type: 'done', total: 0, real: 0, preview: 0, failed: count, refunded: true, reason: kind });
             close();
             return;
@@ -1541,17 +1542,22 @@ export async function POST(request) {
           if (autoSubtitles !== false && !c._presetWords) c._presetWords = wordsInWindow(ctx.transcript, Number(c.startSec || 0), L);
           if (!c._hq) c._hq = await startHqJobs({ start: (o) => ytJobs.start(o), clipStart: Number(c.startSec || 0), len: L, dur: ctx.sourceSec });
         }));
-        const finalHop = !canHop;
+        // A cut that is ready but whose download keeps aborting (the host serves ~0.3 MB/s at times)
+        // used to be retried at 1080p on every hop (up to 6 hops, ~15-20 min). From the second hop on
+        // try the smaller 720p file first, and after HQ_MAX_HOPS hops settle for the light slice.
+        const hqTry = Number(ctx.resumeHq?.tries || 0); // hops already spent waiting on / downloading the cuts
+        const finalHop = !canHop || hqTry >= Number(process.env.HQ_MAX_HOPS || 3);
+        const hqOrder = hqTry >= 1 ? [...HQ_FORMATS].reverse() : HQ_FORMATS;
         ctx.hqDeadline = reqStart + RUN_BUDGET_MS - Number(process.env.HQ_RENDER_RESERVE_MS || 110000);
         send({ type: 'status', step: 'cutting', total: base.length });
         const results = await Promise.all(base.map((c, i) => fetchHqClip({ hq: c._hq, clipStart: Number(c.startSec || 0), len: L, dir: ctx.dir, tag: `${i}`,
-          deadline: ctx.hqDeadline, poll: ytJobs.poll, start: (o) => ytJobs.start(o) })
+          deadline: ctx.hqDeadline, poll: ytJobs.poll, start: (o) => ytJobs.start(o), formats: hqOrder })
           .catch((e) => { console.warn('hq cut not ready', { i, hop, timeout: !!e?.timeout, err: String(e?.message || e).slice(0, 160) }); return { err: e }; })));
         const waiting = results.some(r => r.err?.timeout);
         if (waiting && !finalHop) {
           // Keep only what the next invocation needs (no file paths, no full transcript).
           const clipsState = base.map(({ _hq, _presetWords, ...c }) => ({ ...c, _hq, _presetWords }));
-          await touchJob(jobId, { hq: { clips: clipsState } });
+          await touchJob(jobId, { hq: { clips: clipsState, tries: hqTry + 1 } });
           await handOff();
           return;
         }
