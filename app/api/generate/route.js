@@ -1188,6 +1188,8 @@ export async function POST(request) {
                   // Facebook: resolve share links to the canonical reel/video URL, try the hosted
                   // download API first (RenderIO's yt-dlp is often blocked by Facebook), then RenderIO.
                   let dl = videoUrl;
+                  // Xiaohongshu / RedNote needs a login: every downloader refuses it, so don't spend ~30 s and API calls finding that out.
+                  if (isUnsupportedSite(videoUrl)) throw new Error('unsupported site (Xiaohongshu / RedNote needs a login)');
                   if (isFacebookUrl(videoUrl)) {
                     dl = await resolveFacebookUrl(videoUrl);
                     if (dl !== videoUrl) console.log('facebook link resolved', { from: videoUrl, to: dl });
