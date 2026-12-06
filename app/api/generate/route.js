@@ -1203,7 +1203,8 @@ export async function POST(request) {
                           timeoutMs: Math.min(75000, Math.max(30000, fbDeadline - Date.now())) });
                         console.log('facebook source via proxy yt-dlp', { mb: Math.round((got.bytes || 0) / 1e6) });
                         fbProxyTried = true;
-                        return got.url;
+                        // The proxied file sits in the private Blob store: hand RenderIO / ffmpeg a presigned URL.
+                        return await toRenderUrl(got.url);
                       } catch (pe) { fbProxyTried = true; if (!isProxyBudgetError(pe)) console.warn('facebook proxied yt-dlp failed; trying next downloader', redactProxy(pe?.message)); }
                     }
                     if (downloaderEnabled && Date.now() < fbDeadline) {
@@ -1237,7 +1238,7 @@ export async function POST(request) {
                         const got = await downloadViaProxyFallback(dl, { dir: ctx.dir, height: 720, jobId: jobId || 'src', maxFilesizeMb: Number(process.env.PROXY_GENERIC_MAX_MB || 150),
                           timeoutMs: Math.min(90000, Math.max(30000, deadlineAt + 60000 - Date.now())) });
                         console.log('source via proxy yt-dlp', { mb: Math.round((got.bytes || 0) / 1e6) });
-                        return got.url;
+                        return await toRenderUrl(got.url);
                       } catch (pe) { console.warn('proxied yt-dlp failed', redactProxy(pe?.message)); }
                     }
                     throw lastErr;
