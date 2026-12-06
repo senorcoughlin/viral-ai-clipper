@@ -53,7 +53,7 @@ import { routeGuard } from '../../../lib/ratelimit';
 import { waitUntil } from '@vercel/functions';
 import { ytSourceMaxSec } from '../../../lib/downloader';
 import { resolveYoutubeSecs } from '../../../lib/ytinfo';
-import { youtubeDownloader, youtubeInfoDuration, rapidEnabled, downloadApiEnabled, downloaderEnabled, downloadViaRapid, startRapidJob, pollRapidJob, youtubeJobFns, rapidDown, isFacebookUrl, resolveFacebookUrl, downloadFacebookViaApi, remoteSize, isDurationLimitError } from '../../../lib/downloader';
+import { downloadViaService, youtubeDownloader, youtubeInfoDuration, rapidEnabled, downloadApiEnabled, downloaderEnabled, downloadViaRapid, startRapidJob, pollRapidJob, youtubeJobFns, rapidDown, isFacebookUrl, resolveFacebookUrl, downloadFacebookViaApi, remoteSize, isDurationLimitError } from '../../../lib/downloader';
 import { downloadToFile, probeRemoteDuration, probeDuration, localTranscript, segmentToBlob, clipAudio, localFfmpegAvailable, sweepStaleTmp, tmpBudget, audioFormMeta, isValidAudioBuffer, isGroqQuotaError } from '../../../lib/localprep';
 import { fetchYoutubeSubtitles, subtitlesEnabled } from '../../../lib/subtitles';
 import { reserveAudioSec, releaseAudioSec } from '../../../lib/groqbudget';
@@ -1188,11 +1188,28 @@ export async function POST(request) {
                   // Facebook: resolve share links to the canonical reel/video URL, try the hosted
                   // download API first (RenderIO's yt-dlp is often blocked by Facebook), then RenderIO.
                   let dl = videoUrl;
+                  let fbProxyTried = false;
                   // Xiaohongshu / RedNote needs a login: every downloader refuses it, so don't spend ~30 s and API calls finding that out.
                   if (isUnsupportedSite(videoUrl)) throw new Error('unsupported site (Xiaohongshu / RedNote needs a login)');
                   if (isFacebookUrl(videoUrl)) {
                     dl = await resolveFacebookUrl(videoUrl);
                     if (dl !== videoUrl) console.log('facebook link resolved', { from: videoUrl, to: dl });
+                    // Order: residential-proxy yt-dlp (Facebook blocks datacenter IPs) -> our own downloader
+                    // service (if DOWNLOADER_URL is set) -> hosted download API -> RenderIO below.
+                    const fbDeadline = startedAt + RUN_BUDGET_MS - 150000;
+                    if (Date.now() < fbDeadline - 45000 && await proxyAllowed().catch(() => false)) {
+                      try {
+                        const got = await downloadViaProxyFallback(dl, { dir: ctx.dir, height: 720, jobId: jobId || 'fb', maxFilesizeMb: Number(process.env.PROXY_GENERIC_MAX_MB || 150),
+                          timeoutMs: Math.min(75000, Math.max(30000, fbDeadline - Date.now())) });
+                        console.log('facebook source via proxy yt-dlp', { mb: Math.round((got.bytes || 0) / 1e6) });
+                        fbProxyTried = true;
+                        return got.url;
+                      } catch (pe) { fbProxyTried = true; if (!isProxyBudgetError(pe)) console.warn('facebook proxied yt-dlp failed; trying next downloader', redactProxy(pe?.message)); }
+                    }
+                    if (downloaderEnabled && Date.now() < fbDeadline) {
+                      try { const u = await downloadViaService(dl, Math.min(90000, Math.max(30000, fbDeadline - Date.now()))); console.log('facebook source via downloader service'); return u; }
+                      catch (e) { console.warn('facebook downloader service failed; trying download api', e?.message); }
+                    }
                     if (downloadApiEnabled || rapidEnabled) {
                       try { const u = await downloadFacebookViaApi(dl, 90000); console.log('facebook source via download api'); return u; }
                       catch (e) { console.warn('facebook download api failed; trying RenderIO', e?.message); }
@@ -1215,7 +1232,7 @@ export async function POST(request) {
                     }
                     // Last resort for TikTok / Instagram / Facebook / other sites: yt-dlp through the
                     // residential proxy (size-capped so one long video can't eat the monthly budget).
-                    if (Date.now() < deadlineAt + 15000 && await proxyAllowed().catch(() => false)) {
+                    if (!fbProxyTried && Date.now() < deadlineAt + 15000 && await proxyAllowed().catch(() => false)) {
                       try {
                         const got = await downloadViaProxyFallback(dl, { dir: ctx.dir, height: 720, jobId: jobId || 'src', maxFilesizeMb: Number(process.env.PROXY_GENERIC_MAX_MB || 150),
                           timeoutMs: Math.min(90000, Math.max(30000, deadlineAt + 60000 - Date.now())) });
