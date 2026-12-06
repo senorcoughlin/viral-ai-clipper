@@ -1176,7 +1176,8 @@ export async function POST(request) {
                         timeoutMs: Math.max(30000, deadlineAt - Date.now()),
                       });
                       console.log('yt source via proxy', { mb: Math.round((got.bytes || 0) / 1e6), height });
-                      return got.url;
+                      // The proxied file sits in the private Blob store: hand RenderIO / ffmpeg a presigned URL.
+                      return await toRenderUrl(got.url);
                     } catch (pe) {
                       if (!isProxyBudgetError(pe)) console.warn('proxied yt-dlp failed; trying RenderIO', redactProxy(pe?.message));
                     }
