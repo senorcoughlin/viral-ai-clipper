@@ -15,7 +15,7 @@ import { flagOn } from '../../../lib/siteconfig';
 import { checkLimit, clientIp, freeUsed, FREE_DAILY_LIMIT } from '../../../lib/ratelimit';
 import { getEntitlement, consumeCredit, refundCredit } from '../../../lib/billing';
 import { paidEmail } from '../../../lib/session';
-import { renderioRun, renderioRunRetry, isTransientRenderioError, renderioCut, localCutToFile, isRenderioUnavailable, shouldUseRenderio, markRenderioDown, sanitizeBrand, HLS_FLAGS } from '../../../lib/render';
+import { renderioRun, renderioRunRetry, isTransientRenderioError, renderioCut, localCutToFile, isSourceUnavailableError, isRenderioUnavailable, shouldUseRenderio, markRenderioDown, sanitizeBrand, HLS_FLAGS } from '../../../lib/render';
 import { renderioLeft, CAPACITY_MESSAGE } from '../../../lib/capacity';
 import { toRenderUrl, isBlobUrl, toFetchable } from '../../../lib/media';
 import { geminiGenerate } from '../../../lib/gemini';
@@ -1222,7 +1222,7 @@ export async function POST(request) {
                   try {
                     return await renderioRunRetry({ input_urls: { in_video: dl }, format_selector: '720p' }, 'out_video', rioKey, 120000, { deadlineAt })
                       // Some sites (e.g. Facebook reels/shares) have no format matching '720p': retry with yt-dlp's default pick.
-                      .catch((e) => { if (e?.capacity || isTransientRenderioError(e)) throw e; console.warn('720p download failed, retrying default format', e?.message); return renderioRun({ input_urls: { in_video: dl } }, 'out_video', rioKey, 120000); });
+                      .catch((e) => { if (e?.capacity || isTransientRenderioError(e) || isSourceUnavailableError(e)) throw e; console.warn('720p download failed, retrying default format', e?.message); return renderioRun({ input_urls: { in_video: dl } }, 'out_video', rioKey, 120000); });
                   } catch (e) {
                     if (e?.capacity) throw e;
                     let lastErr = e;
@@ -1246,7 +1246,7 @@ export async function POST(request) {
                   }
                 })())
               .then(u => ({ url: u, direct: true }))
-              .catch((e) => { console.warn('source download failed', e?.message); if (e?.capacity) ctx.capacity = true; if (e?.tooLong || e?.code === 'whole_too_long') ctx.srcTooLong = { message: e.message, code: e.code === 'whole_too_long' ? 'whole_too_long' : 'too_long' }; ctx.srcFailed = e?.message || 'download failed'; return { url: rioUrl, direct: false }; }));
+              .catch((e) => { console.warn('source download failed', e?.message); if (e?.capacity) ctx.capacity = true; if (e?.tooLong || e?.code === 'whole_too_long') ctx.srcTooLong = { message: e.message, code: e.code === 'whole_too_long' ? 'whole_too_long' : 'too_long' }; ctx.srcFailed = e?.message || 'download failed'; if (isSourceUnavailableError(e)) ctx.srcUnavailable = true; return { url: rioUrl, direct: false }; }));
         })();
       }
       const cachedTr = await cachedTrP;
@@ -1259,7 +1259,7 @@ export async function POST(request) {
           if (ctx.srcFailed) {
             try { if (ctx.dir) await fs.rm(ctx.dir, { recursive: true, force: true }); } catch {}
             await refundUsage();
-            await reportError('generate:download', ctx.capacity ? 'at RenderIO capacity' : 'source download failed: ' + ctx.srcFailed, videoUrl).catch(() => {});
+            if (!ctx.srcUnavailable) await reportError('generate:download', ctx.capacity ? 'at RenderIO capacity' : 'source download failed: ' + ctx.srcFailed, videoUrl).catch(() => {}); // a removed/private video is the link's problem, not an outage
             if (ctx.srcTooLong || /exceeds the standard duration|extended duration permission/i.test(ctx.srcFailed)) {
               const tl = ctx.srcTooLong || { message: ytTooLongMessage(ytSecs, ytSourceMaxSec()), code: 'too_long' };
               send({ type: 'error', message: tl.message, code: tl.code, upload: true });
@@ -1269,9 +1269,9 @@ export async function POST(request) {
             }
             const timedOut = /timeout|too slowly|SOURCE_RATE_LIMITED|429/.test(ctx.srcFailed || '');
             const unsupported = !ytId && isUnsupportedSite(videoUrl);
-            const kind = ytId ? (timedOut ? 'slow' : 'youtube') : unsupported ? 'unsupported' : isFacebookUrl(videoUrl) ? 'facebook' : 'generic';
+            const kind = ctx.srcUnavailable ? 'unavailable' : ytId ? (timedOut ? 'slow' : 'youtube') : unsupported ? 'unsupported' : isFacebookUrl(videoUrl) ? 'facebook' : 'generic';
             const msg = uploadFallbackMessage(kind);
-            send({ type: 'error', message: ctx.capacity ? CAPACITY_MESSAGE : msg, code: ctx.capacity ? 'capacity' : unsupported ? 'unsupported_site' : 'upload_fallback', upload: !ctx.capacity });
+            send({ type: 'error', message: ctx.capacity ? CAPACITY_MESSAGE : msg, code: ctx.capacity ? 'capacity' : ctx.srcUnavailable ? 'unavailable_video' : unsupported ? 'unsupported_site' : 'upload_fallback', upload: !ctx.capacity });
             send({ type: 'done', total: 0, real: 0, preview: 0, failed: count, refunded: true, reason: kind });
             close();
             return;

@@ -282,3 +282,71 @@ test('local ffmpeg encodes a vertical clip when RenderIO is down (drawtext is op
   assert.ok(secs > 1.5 && secs < 3.5, `length ${secs}`);
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+
+async function makeSrc(dir) {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { default: ffmpegStatic } = await import('ffmpeg-static');
+  const src = path.join(dir, 'src.mp4');
+  await promisify(execFile)(ffmpegStatic, ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', src]);
+  return src;
+}
+const logoBrand = { logo: { on: true, pos: 'tl', size: 'm', opacity: 85 } };
+
+test('local ffmpeg fallback fetches the logo so {{in_logo}} never reaches ffmpeg', async () => {
+  const { localCutToFile } = await import('../lib/render.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'logo-'));
+  const realFetch = globalThis.fetch;
+  const png = await fs.readFile(new URL('../public/brand/logo.png', import.meta.url));
+  let asked = null;
+  globalThis.fetch = async (u) => { asked = String(u); return new Response(png, { status: 200 }); };
+  try {
+    const src = await makeSrc(dir); const out = path.join(dir, 'clip.mp4');
+    await localCutToFile({ src, out, start: 0.5, length: 2.5, caption: 'Logo test', vertical: true, opts: { wordCaptions: false, watermark: true, brand: logoBrand } });
+    assert.equal(asked, 'https://viralaiclipper.com/brand/logo.png');
+    assert.ok((await fs.stat(out)).size > 20_000);
+    assert.deepEqual((await fs.readdir(dir)).filter(f => f.startsWith('logo_')), [], 'temp logo file cleaned up');
+  } finally { globalThis.fetch = realFetch; await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('local ffmpeg fallback still renders (without the logo) when the logo cannot be fetched', async () => {
+  const { localCutToFile } = await import('../lib/render.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'nologo-'));
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('network down'); };
+  try {
+    const src = await makeSrc(dir); const out = path.join(dir, 'clip.mp4');
+    await localCutToFile({ src, out, start: 0.5, length: 2.5, caption: 'No logo', vertical: true, opts: { wordCaptions: false, watermark: true, brand: logoBrand } });
+    assert.ok((await fs.stat(out)).size > 20_000);
+  } finally { globalThis.fetch = realFetch; await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('fetchLogoFile rejects non-https, failed and tiny responses', async () => {
+  const { fetchLogoFile } = await import('../lib/render.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fl-'));
+  try {
+    assert.equal(await fetchLogoFile('http://x.test/a.png', dir, async () => new Response(Buffer.alloc(100), { status: 200 })), null);
+    assert.equal(await fetchLogoFile('https://x.test/a.png', dir, async () => new Response('no', { status: 404 })), null);
+    assert.equal(await fetchLogoFile('https://x.test/a.png', dir, async () => new Response(Buffer.alloc(4), { status: 200 })), null);
+    assert.equal(await fetchLogoFile('', dir), null);
+    assert.ok(await fetchLogoFile('https://x.test/a.png', dir, async () => new Response(Buffer.alloc(100), { status: 200 })));
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('a source RenderIO already marked unavailable is never resubmitted (409 / SOURCE_UNAVAILABLE)', async () => {
+  const { isSourceUnavailableError, isTransientRenderioError } = await import('../lib/render.js');
+  const { uploadFallbackMessage, classifyGenError } = await import('../lib/pipeline.js');
+  const e409 = new Error('renderio submit 409 {"detail":[{"loc":["input_urls","in_video"],"msg":"This URL failed with SOURCE_UNAVAILABLE in command 3ddc6ff1. A resubmission canno');
+  assert.ok(isSourceUnavailableError(e409));
+  assert.ok(isSourceUnavailableError(new Error("This video has been removed or doesn't exist.")));
+  assert.ok(isSourceUnavailableError(new Error('SOURCE_UNAVAILABLE')));
+  assert.ok(!isTransientRenderioError(e409), '409 is not retried as transient');
+  for (const m of ['renderio timeout', 'renderio submit 429 slow down', 'renderio submit 503', 'SOURCE_RATE_LIMITED', 'renderio unreachable']) assert.ok(!isSourceUnavailableError(new Error(m)), m);
+  assert.ok(!isSourceUnavailableError(Object.assign(new Error('removed or doesn\u2019t exist'), { capacity: true })));
+  const msg = uploadFallbackMessage('unavailable');
+  assert.match(msg, /unavailable/); assert.match(msg, /not counted/); assert.doesNotMatch(msg, /409|SOURCE_/);
+  assert.equal(classifyGenError({ message: msg, code: 'unavailable_video' }).user, true);
+  assert.equal(classifyGenError({ message: msg }).reason, 'unavailable_video');
+});
+
