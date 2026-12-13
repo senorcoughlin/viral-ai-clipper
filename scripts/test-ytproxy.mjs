@@ -12,7 +12,7 @@ const {
   downloadViaProxyFallback, PROXY_BUDGET_BYTES,
 } = await import('../lib/ytproxy.js');
 const { parseMediaPlaylist } = await import('../lib/stream.js');
-const { looksLikeYoutubeLive, resolveYoutubeLive } = await import('../lib/ytlive.js');
+const { looksLikeYoutubeLive, resolveYoutubeLive, capturePlaylist } = await import('../lib/ytlive.js');
 
 const SAMPLE = 'http://alice:fake-pass@proxy.test:10001';
 
@@ -263,4 +263,54 @@ test('pickLiveFormatsFromYtDlp prefers 240p m3u8 plus audio', () => {
   assert.equal(picked.height, 240);
   assert.equal(picked.videoUrl, 'https://ex.test/240.m3u8');
   assert.equal(picked.audioUrl, 'https://ex.test/a.m3u8');
+});
+
+// A proxy that answers headers quickly but drips the body must not hold a live capture past its deadline
+// (a slow body used to run 524s against a 270s function budget, then fail on a cleaned-up /tmp).
+function playlistText(n) {
+  return ['#EXTM3U', '#EXT-X-TARGETDURATION:2', ...Array.from({ length: n }, (_, i) => `#EXTINF:2.0,\n/seg${i}.ts`)].join('\n');
+}
+
+test('capturePlaylist times out a stalled segment body and stops the other workers', async () => {
+  const fs = (await import('node:fs/promises')).default;
+  const os = await import('node:os');
+  const dir = await fs.mkdtemp(os.tmpdir() + '/cap-');
+  let segCalls = 0;
+  const fetchFn = async (url, opts = {}) => {
+    if (String(url).endsWith('.m3u8')) return new Response(playlistText(20), { status: 200 });
+    segCalls++;
+    const stream = new ReadableStream({
+      start(ctrl) { opts.signal?.addEventListener('abort', () => ctrl.error(new Error('aborted')), { once: true }); },
+    });
+    return new Response(stream, { status: 200 });
+  };
+  const t0 = Date.now();
+  await assert.rejects(
+    () => capturePlaylist('https://example.test/live.m3u8', 0, 40, dir, 'live-v', fetchFn, Date.now() + 400),
+    (e) => e.code === 'live_timeout',
+  );
+  assert.ok(Date.now() - t0 < 3000, 'must give up near the deadline');
+  assert.ok(segCalls <= 3, 'workers must stop after the first timeout, saw ' + segCalls);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('capturePlaylist fails fast when the deadline already passed', async () => {
+  const fs = (await import('node:fs/promises')).default;
+  const os = await import('node:os');
+  const dir = await fs.mkdtemp(os.tmpdir() + '/cap-');
+  let calls = 0;
+  await assert.rejects(
+    () => capturePlaylist('https://example.test/live.m3u8', 0, 10, dir, 'live-v', async () => { calls++; return new Response('x'); }, Date.now() - 1),
+    (e) => e.code === 'live_timeout',
+  );
+  assert.equal(calls, 0);
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('generate route ignores late failures once the watchdog ended the run', async () => {
+  const fs = (await import('node:fs/promises')).default;
+  const src = await fs.readFile(new URL('../app/api/generate/route.js', import.meta.url), 'utf8');
+  assert.match(src, /let runEnded = false/);
+  assert.match(src, /runEnded = true;\n\s+if \(clipsSent > 0\)/);
+  assert.match(src, /if \(runEnded\) \{[^]*?late failure after the run ended[^]*?return;\s+\}\s+console\.error\('generate stream failed'/);
 });

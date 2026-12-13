@@ -965,6 +965,7 @@ export async function POST(request) {
       };
       let watchdog = null;
       let handedOff = false;
+      let runEnded = false; // the watchdog already ended this run (refunded, told the user)
       // Resolved when the watchdog ends the run, so waitUntil stops waiting on stuck RenderIO
       // calls and the invocation ends before Vercel's hard 300s kill.
       let stopRun = () => {};
@@ -1008,6 +1009,7 @@ export async function POST(request) {
       // instead of being killed and showing up as a lost run.
       watchdog = setTimeout(async () => {
         if (finished) return;
+        runEnded = true;
         if (clipsSent > 0) {
           send({ type: 'done', note: 'Some clips ran out of time.', total: clipsSent, real: clipsSent, preview: 0, failed: count - clipsSent });
           if (writer) { await writer.flush(); await touchJob(jobId, { done: true }); }
@@ -1084,6 +1086,7 @@ export async function POST(request) {
           if (cap.url) { media.videoUrl = cap.url; media.audioUrl = cap.url; }
           ctx.srcP = Promise.resolve({ url: cap.url || media.videoUrl, direct: true, blob: !!cap.url });
           console.log('yt live window ready', { mb: Math.round((cap.bytes || 0) / 1e6), sec: Math.round(ctx.sourceSec) });
+          if (runEnded) { console.warn('yt live window ready after the run ended; dropping it'); return; }
         } catch (e) {
           console.warn('yt live capture failed', redactProxy(e?.message));
           try { if (ctx.dir) await fs.rm(ctx.dir, { recursive: true, force: true }); } catch {}
@@ -1615,7 +1618,7 @@ export async function POST(request) {
       const real = clips.length;
       if (!real) {
         await refundUsage();
-        await reportError('generate', ctx.capacity ? 'at RenderIO capacity' : (ctx.downloadError || 'no clips produced'), videoUrl);
+        if (!runEnded) await reportError('generate', ctx.capacity ? 'at RenderIO capacity' : (ctx.downloadError || 'no clips produced'), videoUrl);
         const why = ctx.downloadError || 'Video processing is unavailable right now.';
         send({ type: 'error', message: ctx.capacity ? CAPACITY_MESSAGE : `No clips could be made from that video (${String(why).slice(0, 200)}). Upload the MP4 instead to keep your settings, or try another link. This run was not counted.`, code: ctx.capacity ? 'capacity' : 'upload_fallback', upload: !ctx.capacity });
         send({ type: 'done', total: 0, real: 0, preview: 0, failed: base.length, refunded: true, reason: why });
@@ -1633,6 +1636,12 @@ export async function POST(request) {
       });
       close();
       } catch (e) {
+        if (runEnded) {
+          // The time-budget watchdog already refunded and answered this run; work that kept going
+          // afterwards (its /tmp was already cleaned up) is not a new failure.
+          console.warn('generate: late failure after the run ended', String(e?.message || e).slice(0, 160));
+          return;
+        }
         console.error('generate stream failed', e);
         await reportError('generate', e, videoUrl);
         await refundUsage().catch(() => {});
