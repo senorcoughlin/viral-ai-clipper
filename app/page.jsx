@@ -17,6 +17,12 @@ import EasterEgg from '../components/EasterEgg';
 import SpinWheel from '../components/SpinWheel';
 import MonetizePanel from '../components/MonetizePanel';
 import StudioClip from '../components/StudioClip';
+import CaptionTemplatePicker from '../components/opus/CaptionTemplatePicker';
+import ClipResultCard from '../components/opus/ClipResultCard';
+import ProcessingSteps from '../components/opus/ProcessingSteps';
+import HeroCaptionDemo, { MiniBreakdown } from '../components/opus/HeroCaptionDemo';
+import { generationParams, templateById, DEFAULT_TEMPLATE_ID } from '../lib/captionTemplates';
+import { rankClips } from '../lib/virality';
 import { funnel } from '../lib/funnel';
 import RaffleBanner from '../components/RaffleBanner';
 import RedeemCode from '../components/RedeemCode';
@@ -157,6 +163,9 @@ function HomeInner({ studio = false }) {
   const [clipFormat, setClipFormat] = useState('shorts_9_16');
   const [aiStyle, setAiStyle] = useState('clean_viral');
   const [pack, setPack] = useState('');
+  const [captionTpl, setCaptionTpl] = useState(DEFAULT_TEMPLATE_ID); // animated caption template (maps to pack + brand colors)
+  useEffect(() => { try { const v = localStorage.getItem('vac_caption_tpl'); if (v && templateById(v).id === v) { setCaptionTpl(v); setPack(generationParams(v).pack); } } catch {} }, []);
+  const pickCaptionTpl = (id) => { setCaptionTpl(id); setPack(generationParams(id).pack); try { localStorage.setItem('vac_caption_tpl', id); } catch {} };
   const [clipLength, setClipLength] = useState(30);
   const [clipCount, setClipCount] = useState(1);
   const [liveMinutes, setLiveMinutes] = useState(10);
@@ -607,7 +616,7 @@ function HomeInner({ studio = false }) {
           res = await fetch('/api/generate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ videoUrl: url, clipFormat: fmt, autoSubtitles: subs, aiHook: hook, aiStyle: style, clipLength: len, clipCount: count, pack: pk || '', liveMinutes: settings.liveMinutes || 10, wholeVideo: !!settings.wholeVideo, faceCrop, brand: (() => { try { return JSON.parse(localStorage.getItem('viral_brand') || 'null'); } catch { return null; } })() }),
+          body: JSON.stringify({ videoUrl: url, clipFormat: fmt, autoSubtitles: subs, aiHook: hook, aiStyle: style, clipLength: len, clipCount: count, pack: pk || '', liveMinutes: settings.liveMinutes || 10, wholeVideo: !!settings.wholeVideo, faceCrop, brand: (() => { let b = null; try { b = JSON.parse(localStorage.getItem('viral_brand') || 'null'); } catch {} const tid = settings.captionTpl || captionTpl; return tid && tid !== DEFAULT_TEMPLATE_ID ? { ...(b || {}), ...generationParams(tid).brand } : b; })() }),
           });
         } catch {
           throw new Error('Could not reach the server. Check your connection and retry.');
@@ -909,7 +918,10 @@ function HomeInner({ studio = false }) {
                   <span className="text-xs font-semibold uppercase tracking-[.08em] text-muted">2 · How it looks</span>
                   <div className={studio ? 'flex flex-col gap-3' : 'grid gap-3 sm:grid-cols-2'}>
                     <OptionGroup id="opt-shape" title="Shape" options={FORMATS} value={clipFormat} onChange={setClipFormat} />
-                    <OptionGroup id="opt-style" title="Caption style" options={PACKS} value={pack} onChange={setPack} />
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-1.5">
+                    <span className="text-xs font-semibold text-white">Caption template</span>
+                    <CaptionTemplatePicker id="gen-tpl" value={captionTpl} onChange={pickCaptionTpl} isPro={isPro} compact />
                   </div>
                   <div className="flex flex-col gap-2">
                     <label className="flex cursor-pointer items-start gap-2.5 text-sm text-white">
@@ -953,30 +965,7 @@ function HomeInner({ studio = false }) {
   </>);
   const clipsBlock = (<>
           {isProcessing && clips.length === 0 && (
-            <div className="card flex flex-col gap-4 p-5 animate-fadeup">
-              <div className="flex items-center gap-3.5 rounded-[14px] border border-line bg-[#0F0F16] p-3.5">
-                <svg className="animate-spin" width="40" height="40" viewBox="0 0 40 40" aria-hidden><circle cx="20" cy="20" r="16" fill="none" stroke="#23232E" strokeWidth="5" /><path d="M20 4a16 16 0 0 1 16 16" fill="none" stroke="#C6FF3D" strokeWidth="5" strokeLinecap="round" /></svg>
-                <div className="flex flex-1 flex-col gap-1">
-                  <span className="text-sm font-semibold">{statusMessage}</span>
-                  <span className="text-xs text-muted">Step {stage + 1} of 4 · long or live videos can take a few minutes. You can leave this page.</span>
-                </div>
-                <div className="wave hidden h-7 items-end gap-1 sm:flex" aria-hidden>
-                  {Array.from({ length: 5 }, (_, i) => <span key={i} className="h-7" style={{ animationDelay: `${i * 150}ms` }} />)}
-                </div>
-              </div>
-              <div className="h-2 overflow-hidden rounded-full bg-[#1E1E29]">
-                <i className="block h-full rounded-full bg-lime transition-[width] duration-700" style={{ width: `${(stage + 1) * 25}%` }} />
-              </div>
-              <div className="grid gap-3 sm:grid-cols-3">
-                {[0, 1, 2].map(i => (
-                  <div key={i} className="flex flex-col gap-2">
-                    <div className="aspect-[9/12] rounded-xl bg-shimmer [background-size:200%_100%] animate-shimmer" style={{ animationDelay: `${i * 200}ms` }} />
-                    <div className="h-2.5 w-4/5 rounded bg-shimmer [background-size:200%_100%] animate-shimmer" />
-                    <div className="h-2.5 w-1/2 rounded bg-shimmer [background-size:200%_100%] animate-shimmer" />
-                  </div>
-                ))}
-              </div>
-            </div>
+            <ProcessingSteps stage={stage} message={statusMessage} ready={clips.length} expected={expected} />
           )}
 
           {(error?.retry || error?.upload) && !isProcessing && (
@@ -1069,14 +1058,27 @@ function HomeInner({ studio = false }) {
                   <button onClick={() => { setClips([]); setSelectedIds([]); }} className="btn-ghost h-10 px-4 text-sm">Clear</button>
                 </div>
               </div>
-              <div className={studio ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3' : 'mx-auto grid w-full max-w-[420px] grid-cols-1 gap-5 sm:max-w-none sm:grid-cols-2 lg:grid-cols-3'}>
-                {clips.map((c, i) => studio
-                  ? <StudioClip key={c.id} clip={c} index={i} isPro={isPro} onUpgrade={() => setShowPricing(true)} selected={selectedIds.includes(c.id)} onSelect={on => setSelectedIds(ids => on ? [...ids, c.id] : ids.filter(x => x !== c.id))} />
-                  : <ClipPlayer key={c.id} clip={c} index={i} />)}
+              <div data-testid="clip-results" className="flex w-full flex-col gap-4">
+                {rankClips(clips).map((c, r) => {
+                  const i = clips.indexOf(c);
+                  const onSel = studio ? (on => setSelectedIds(ids => on ? [...ids, c.id] : ids.filter(x => x !== c.id))) : undefined;
+                  return (
+                    <ClipResultCard key={c.id || i} clip={c} index={i} rank={r + 1} isPro={isPro} onUpgrade={() => setShowPricing(true)}
+                      selected={selectedIds.includes(c.id)} onSelect={onSel}
+                      renderLegacy={() => studio
+                        ? <StudioClip clip={c} index={i} isPro={isPro} onUpgrade={() => setShowPricing(true)} selected={selectedIds.includes(c.id)} onSelect={onSel} />
+                        : <div className="mx-auto w-full max-w-[420px]"><ClipPlayer clip={c} index={i} /></div>} />
+                  );
+                })}
                 {isProcessing && Array.from({ length: Math.max(0, expected - clips.length) }, (_, i) => (
-                  <div key={`pending-${i}`} aria-hidden className="flex flex-col gap-2">
-                    <div className="aspect-[9/12] rounded-xl bg-shimmer [background-size:200%_100%] animate-shimmer" style={{ animationDelay: `${i * 200}ms` }} />
-                    <div className="h-2.5 w-4/5 rounded bg-shimmer [background-size:200%_100%] animate-shimmer" />
+                  <div key={`pending-${i}`} aria-hidden className="studio-panel grid gap-4 p-4 md:grid-cols-[minmax(220px,300px)_1fr]">
+                    <div className="mx-auto aspect-[9/16] w-full max-w-[300px] rounded-xl bg-shimmer [background-size:200%_100%] animate-shimmer" style={{ animationDelay: `${i * 200}ms` }} />
+                    <div className="flex flex-col gap-3 pt-2">
+                      <div className="h-8 w-24 rounded bg-shimmer [background-size:200%_100%] animate-shimmer" />
+                      <div className="h-3 w-4/5 rounded bg-shimmer [background-size:200%_100%] animate-shimmer" />
+                      <div className="h-3 w-3/5 rounded bg-shimmer [background-size:200%_100%] animate-shimmer" />
+                      <div className="h-24 w-full rounded-xl bg-shimmer [background-size:200%_100%] animate-shimmer" />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1272,13 +1274,13 @@ function HomeInner({ studio = false }) {
               </div>
             )}
             <h1 className="font-display text-[26px] font-extrabold leading-[1.08] tracking-tight text-white sm:text-[40px] md:text-[52px]">
-              Paste a video link. Get <span className="text-lime">up to 8 viral clips</span>.
+              Turn one long video into <span className="bg-gradient-to-r from-lime via-[#E2FF8A] to-[#3DE0FF] bg-clip-text text-transparent">viral clips</span> in one click.
             </h1>
             <p className="max-w-[520px] text-[15px] leading-relaxed text-soft sm:hidden">
-              The AI finds the best moments, adds captions and makes them vertical for TikTok, Reels and Shorts. Free, no signup.
+              Paste a link or upload a video. AI finds the best moments, frames them 9:16, adds animated captions and scores each clip. Free, no signup.
             </p>
             <p className="hidden max-w-[520px] text-base leading-relaxed text-soft sm:block">
-              YouTube, podcast or stream links, or up to 10 at once. The AI finds the hooks, burns in captions and scores every clip for TikTok, Reels and Shorts.
+              Paste a YouTube, podcast or stream link (or up to 10 at once), or upload an MP4. The AI picks the moments with the strongest hooks, reframes them, adds animated captions and gives every clip a Virality Score with the reasons behind it.
             </p>
 
             {formBlock}
@@ -1310,9 +1312,7 @@ function HomeInner({ studio = false }) {
                 <div className="wave absolute inset-x-4 top-1/2 flex h-10 items-end gap-1" aria-hidden>
                   {Array.from({ length: 22 }, (_, i) => <span key={i} className="h-10" style={{ animationDelay: `${(i * 137) % 1100}ms` }} />)}
                 </div>
-                <div className="absolute inset-x-3.5 bottom-14 text-center font-display text-lg font-extrabold uppercase leading-[1.05] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.8)]">
-                  I spent <span className="rounded bg-lime/15 px-1 text-lime">$40,000</span> on this mistake
-                </div>
+                <HeroCaptionDemo templateId="bold_pop" />
                 <div className="absolute inset-x-3.5 bottom-[18px] flex items-center justify-between">
                   <span className="font-mono text-[11px] text-muted">00:42 / 01:00</span>
                   <span className="inline-flex gap-1"><i className="h-1.5 w-1.5 rounded-full bg-lime" /><i className="h-1.5 w-1.5 rounded-full bg-line2" /><i className="h-1.5 w-1.5 rounded-full bg-line2" /></span>
@@ -1327,7 +1327,7 @@ function HomeInner({ studio = false }) {
               <div className="flex flex-col gap-0.5">
                 <span className="text-[11px] font-semibold uppercase tracking-[.08em] text-muted">Viral score</span>
                 <span className="font-display text-lg font-extrabold text-lime">Post this one</span>
-                <span className="text-xs text-soft">Strong hook · tight pacing</span>
+                <MiniBreakdown />
               </div>
             </div>
 

@@ -4,6 +4,7 @@ import { NextResponse } from 'next/server';
 import { head, put } from '@vercel/blob';
 import { renderioCut, localCutToFile, isRenderioUnavailable, shouldUseRenderio, markRenderioDown, sanitizeBrand, sanitizePro } from '../../../lib/render';
 import { validateVideoUrl } from '../../../lib/validate';
+import { RENDER_BGS } from '../../../lib/layouts';
 import { toFetchable, toRenderUrl, isBlobUrl } from '../../../lib/media';
 import { allowAttempt, clientIp } from '../../../lib/ratelimit';
 import { routeGuard } from '../../../lib/ratelimit';
@@ -101,7 +102,7 @@ export async function POST(request) {
   try {
     const caption = words.length ? '' : String(body.caption || '').slice(0, 80);
     const cutOpts = { long: len > 90, ...(len > 90 ? { timeoutMs: 250000 } : {}),
-      wordCaptions: true, timedWords: words, userCrop, keep, broll: false, style: body.style, crop, brand, logoUrl: brand?.logoUrl ? await toRenderUrl(brand.logoUrl) : null, hook, credit: String(body.credit || '').slice(0, 40), progress: !!body.progress, zoom: ['punch', 'tight'].includes(body.zoom) ? body.zoom : '', bg: ['blur', 'black'].includes(body.bg) ? body.bg : '', overlayUrl, direct: (isBlobUrl(source) || stored) && !overlayUrl, timeoutMs: len > 90 ? 240000 : 150000, watermark, pro,
+      wordCaptions: true, timedWords: words, userCrop, keep, broll: false, style: body.style, crop, brand, logoUrl: brand?.logoUrl ? await toRenderUrl(brand.logoUrl) : null, hook, credit: String(body.credit || '').slice(0, 40), progress: !!body.progress, zoom: ['punch', 'tight'].includes(body.zoom) ? body.zoom : '', bg: RENDER_BGS.includes(body.bg) ? body.bg : '', overlayUrl, direct: (isBlobUrl(source) || stored) && !overlayUrl, timeoutMs: len > 90 ? 240000 : 150000, watermark, pro,
     };
     let url = null;
     let localOut = null;
