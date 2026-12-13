@@ -276,7 +276,7 @@ test('local ffmpeg encodes a vertical clip when RenderIO is down (drawtext is op
   const err = String(probe.stderr);
   assert.match(err, /Video: h264/);
   assert.match(err, /Audio: aac/);
-  assert.match(err, /720x1280/);
+  assert.match(err, /1080x1920/);
   const m = err.match(/Duration: (\d+):(\d+):([\d.]+)/);
   const secs = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
   assert.ok(secs > 1.5 && secs < 3.5, `length ${secs}`);

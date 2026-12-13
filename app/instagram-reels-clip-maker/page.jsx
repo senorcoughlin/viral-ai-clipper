@@ -55,7 +55,7 @@ const sections = [
  ]
 ];
 const faqs = [
- ["What size should an Instagram Reel be?", "Reels are vertical 9:16. Viral AI Clipper exports 720x1280 for vertical clips, which displays full-screen in the Reels tab."],
+ ["What size should an Instagram Reel be?", "Reels are vertical 9:16. Viral AI Clipper exports 1080x1920 for vertical clips, which displays full-screen in the Reels tab."],
  ["Can it post to Instagram for me?", "No. You download the clip and post it yourself. The Reels button copies your caption and opens Instagram to speed that up."],
  ["Can I make square posts too?", "Yes. Choose Square 1:1 for Instagram and Facebook feed posts, or Wide 16:9 for YouTube and X."],
  ["How long can my source video be?", `Up to ${LIMIT_COPY.max}. Uploads can be ${LIMIT_COPY.upload}.`],

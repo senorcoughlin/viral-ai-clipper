@@ -388,7 +388,7 @@ async function faceCropFor(url, start, len, timeoutMs = 45000, direct = false, h
     if (aspect <= 9 / 16 + 0.01) return null; // already vertical: nothing to pan
     const W = 1280 * aspect;
     const f = Math.max(0, Math.min(1, (cx * W - 360) / (W - 720)));
-    return `scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280:x=(iw-720)*${f.toFixed(3)}:y=(ih-1280)/5`;
+    return `scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920:x=(iw-1080)*${f.toFixed(3)}:y=(ih-1920)/5`;
   } catch (e) {
     console.warn('face track failed', e?.message);
     return null;
@@ -545,7 +545,7 @@ export async function POST(request) {
   const pack = ['bold', 'podcast', 'gameplay'].includes(body.pack) ? body.pack : null;
   // The browser may suggest a crop filter; only accept the exact shape cropFromFace() builds.
   const brand = sanitizeBrand(body.brand);
-  const safeClientCrop = typeof faceCrop === 'string' && /^scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280:x=\(iw-720\)\*[01]\.\d{3}:y=\(ih-1280\)\*[01]\.\d{3}$/.test(faceCrop) ? faceCrop : null;
+  const safeClientCrop = typeof faceCrop === 'string' && /^scale=(720:1280|1080:1920):force_original_aspect_ratio=increase,crop=(720:1280|1080:1920):x=\(iw-(720|1080)\)\*[01]\.\d{3}:y=\(ih-(1280|1920)\)\*[01]\.\d{3}$/.test(faceCrop) ? faceCrop : null;
   let clipLength = Math.min(900, Math.max(5, Math.round(Number(body.clipLength)) || 30));
   // "Use whole video": the entire source (2 minutes or less) becomes one clip. Counts as one clip.
   const whole = body.wholeVideo === true;
@@ -843,7 +843,7 @@ export async function POST(request) {
           if (sec > 0) { ctx.sourceSec = sec; len = Math.min(len, Math.max(1, Math.ceil(sec))); }
         }
         const long = len > 90;
-        const cutOpts = { wordCaptions: true, timedWords, style: pack || aiStyle, pack, crop: crop || safeClientCrop, brand, direct: src.direct, watermark, hls, long, ...(long ? { timeoutMs: Math.max(60000, 262000 - (Date.now() - (ctx.startedAt || Date.now()))) } : {}) };
+        const cutOpts = { format: clipFormat, wordCaptions: true, timedWords, style: pack || aiStyle, pack, crop: crop || safeClientCrop, brand, direct: src.direct, watermark, hls, long, ...(long ? { timeoutMs: Math.max(60000, 262000 - (Date.now() - (ctx.startedAt || Date.now()))) } : {}) };
         const rioOk = await shouldUseRenderio();
         if (!long && rioOk && vertical && Date.now() - (ctx.startedAt || Date.now()) < 170000 && (await renderioLeft()) > count + 10) {
           crop = await faceCropFor(win.url, win.offset, len, src.direct ? 30000 : 45000, src.direct, hls);

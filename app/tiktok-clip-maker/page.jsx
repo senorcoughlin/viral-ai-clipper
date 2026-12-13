@@ -33,7 +33,7 @@ const sections = [
   "TikTok settings that matter",
   [
    [
-    "Format: 9:16 at 720x1280. That fills the screen without TikTok adding bars.",
+    "Format: 9:16 at 1080x1920. That fills the screen without TikTok adding bars.",
     "Captions: keep them in the middle-lower third so TikTok's caption text and buttons do not cover them. The Standard and Bold packs are placed for that.",
     "Hook: the first one to two seconds decide whether someone keeps watching. Use the hook overlay to state the payoff, for example \"The mistake that cost me 10k followers\".",
     "Length: shorter clips are easier to watch to the end, which helps reach. Only go long when the story needs it.",

@@ -18,7 +18,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 
 
-const SAFE_CROP = /^scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280:x=\(iw-720\)\*[01]\.\d{3}:y=\(ih-1280\)(\/5|\*[01]\.\d{3})$/;
+const SAFE_CROP = /^scale=(720:1280|1080:1920):force_original_aspect_ratio=increase,crop=(720:1280|1080:1920):x=\(iw-(720|1080)\)\*[01]\.\d{3}:y=\(ih-(1280|1920)\)(\/5|\*[01]\.\d{3})$/;
 
 // Re-render one clip with edited caption words and/or a brand kit.
 // Body: { source, startSec, endSec, format, style, words:[{w,a,b}], brand, crop }
@@ -102,7 +102,7 @@ export async function POST(request) {
   try {
     const caption = words.length ? '' : String(body.caption || '').slice(0, 80);
     const cutOpts = { long: len > 90, ...(len > 90 ? { timeoutMs: 250000 } : {}),
-      wordCaptions: true, timedWords: words, userCrop, keep, broll: false, style: body.style, crop, brand, logoUrl: brand?.logoUrl ? await toRenderUrl(brand.logoUrl) : null, hook, credit: String(body.credit || '').slice(0, 40), progress: !!body.progress, zoom: ['punch', 'tight'].includes(body.zoom) ? body.zoom : '', bg: RENDER_BGS.includes(body.bg) ? body.bg : '', overlayUrl, direct: (isBlobUrl(source) || stored) && !overlayUrl, timeoutMs: len > 90 ? 240000 : 150000, watermark, pro,
+      wordCaptions: true, timedWords: words, userCrop, keep, broll: false, style: body.style, crop, brand, logoUrl: brand?.logoUrl ? await toRenderUrl(brand.logoUrl) : null, hook, credit: String(body.credit || '').slice(0, 40), progress: !!body.progress, format: body.format, zoom: ['punch', 'tight'].includes(body.zoom) ? body.zoom : '', bg: RENDER_BGS.includes(body.bg) ? body.bg : '', overlayUrl, direct: (isBlobUrl(source) || stored) && !overlayUrl, timeoutMs: len > 90 ? 240000 : 150000, watermark, pro,
     };
     let url = null;
     let localOut = null;

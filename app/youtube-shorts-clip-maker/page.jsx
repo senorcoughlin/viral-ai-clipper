@@ -45,7 +45,7 @@ const sections = [
  [
   "Reframing to vertical",
   [
-   "Most long videos are 16:9. Viral AI Clipper crops to 720x1280 and biases the crop toward the upper center of the frame, where faces usually are, and can detect faces to center the speaker. For gameplay, the Gameplay pack punches in so the action fills the screen. If your video has a facecam, you can also overlay a separate facecam or reaction video in the corner."
+   "Most long videos are 16:9. Viral AI Clipper crops to 1080x1920 and biases the crop toward the upper center of the frame, where faces usually are, and can detect faces to center the speaker. For gameplay, the Gameplay pack punches in so the action fills the screen. If your video has a facecam, you can also overlay a separate facecam or reaction video in the corner."
   ]
  ],
  [
