@@ -1009,6 +1009,18 @@ export async function POST(request) {
       // instead of being killed and showing up as a lost run.
       watchdog = setTimeout(async () => {
         if (finished) return;
+        // Out of time in this invocation but the job may continue on a fresh one (slices are
+        // saved in Blob and the transcript is cached once done). Hand off instead of failing
+        // a run that is still making progress, as long as hops remain.
+        if (clipsSent === 0 && canHop && !handedOff && jobId) {
+          try {
+            console.warn('time budget reached; continuing on a fresh server', { hop });
+            await handOff();
+            runEnded = true;
+            stopRun();
+            return;
+          } catch (e) { console.warn('time-budget handoff failed', e?.message); }
+        }
         runEnded = true;
         if (clipsSent > 0) {
           send({ type: 'done', note: 'Some clips ran out of time.', total: clipsSent, real: clipsSent, preview: 0, failed: count - clipsSent });
@@ -1125,6 +1137,24 @@ export async function POST(request) {
                     const want = secs >= 30 ? ytSourceFormat(secs) : (size ? fmt : '360');
                     console.log('yt duration from header', { secs, want });
                     if (secs >= 30) ytSecs = secs;
+                    // Duration was unknown when the run started, so the slice decision was skipped.
+                    // Now that the header shows a long video, fetch it as time slices instead of
+                    // pulling the whole file (which fails with 'source larger than 420 MB').
+                    if (secs >= 30 && canSliceYt && !whole && jobId) {
+                      if (secs > ytSourceMaxSec() + 1) {
+                        const err = new Error(ytTooLongMessage(secs, ytSourceMaxSec()));
+                        err.tooLong = true; err.upload = true;
+                        throw err;
+                      }
+                      let sliceSecs = secs;
+                      if (sliceSecs > processMax) { ytWindowed = { sourceSec: sliceSecs, processMax }; sliceSecs = processMax; ytSecs = processMax; }
+                      if (shouldSlice(sliceSecs)) {
+                        ctx.slicePlan = planSlices(sliceSecs, clipLength, undefined, { maxSec: processMax, maxSlices: sliceCapFor(tier) });
+                        ctx.sliceFmt = sliceFormat(sliceSecs);
+                        console.warn('duration from header is long; switching to slices', { ytSecs: sliceSecs, windowed: !!ytWindowed });
+                        return { url: null, direct: true, sliced: true };
+                      }
+                    }
                     if (want !== fmt) {
                       try { return await youtubeDownloader()(videoUrl, 120000, { format: want }); }
                       catch (e) { console.warn('re-request at', want, 'failed; using', fmt, e?.message); }
