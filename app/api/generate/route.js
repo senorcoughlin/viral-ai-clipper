@@ -789,8 +789,19 @@ export async function POST(request) {
     if (!ctx.sliced) return { file: ctx.local, rel: start };
     const hq = ctx.hq?.[i];
     if (hq?.file) { ctx.hqUsed = (ctx.hqUsed || 0) + 1; return hq; }
-    const sl = sliceFor(ctx.sliced.plan.slices, start, len);
-    return { file: ctx.sliced.files.get(sl.k), rel: sl.rel };
+    const slices = ctx.sliced.plan.slices;
+    const files = ctx.sliced.files;
+    const sl = sliceFor(slices, start, len);
+    if (files.get(sl.k)) return { file: files.get(sl.k), rel: sl.rel };
+    // The slice that fits this clip best never downloaded (partial set on the last hop).
+    // Use another downloaded slice that fully covers the clip; otherwise fail just this clip
+    // with a clear message instead of handing ffmpeg an undefined input
+    // ("Error opening input file undefined").
+    const alt = slices
+      .filter(x => files.get(x.k) && x.start <= start + 0.01 && start + len <= x.end + 0.01)
+      .sort((a, b) => (b.end - b.start) - (a.end - a.start))[0];
+    if (alt) return { file: files.get(alt.k), rel: Math.max(0, start - alt.start) };
+    throw new Error('this moment is in a part of the video that did not finish downloading');
   }
 
   async function runOne(c, i) {
@@ -1278,7 +1289,7 @@ export async function POST(request) {
                     throw lastErr;
                   }
                 })())
-              .then(u => ({ url: u, direct: true }))
+              .then(u => (u && typeof u === 'object' && u.sliced) ? u : ({ url: u, direct: true }))
               .catch((e) => { console.warn('source download failed', e?.message); if (e?.capacity) ctx.capacity = true; if (e?.tooLong || e?.code === 'whole_too_long') ctx.srcTooLong = { message: e.message, code: e.code === 'whole_too_long' ? 'whole_too_long' : 'too_long' }; ctx.srcFailed = e?.message || 'download failed'; if (isSourceUnavailableError(e)) ctx.srcUnavailable = true; return { url: rioUrl, direct: false }; }));
         })();
       }
