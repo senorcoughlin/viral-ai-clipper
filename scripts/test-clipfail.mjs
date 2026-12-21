@@ -81,3 +81,18 @@ test('route keeps the sliced marker and never passes an undefined slice file to 
   assert.ok(src.includes('if (files.get(sl.k)) return { file: files.get(sl.k), rel: sl.rel };'), 'missing slice handled');
   assert.ok(src.includes('did not finish downloading'));
 });
+
+test('local cut with captions survives damaged AAC + missing drawtext ordering', { skip: !FF || !PROBE }, async () => {
+  const srcPath = join(dir, 'damaged.mp4');
+  if (!existsSync(srcPath)) return;
+  const out = join(dir, 'clip_captioned.mp4');
+  await localCutToFile({ src: srcPath, out, start: 1, length: 10, caption: 'BORGO DE VERDAD', vertical: true, opts: { direct: true } });
+  const s = streams(out);
+  assert.ok(s.some(x => x.startsWith('video')), 'video stream');
+  assert.ok(s.some(x => x.startsWith('audio')), 'audio stream (silent fallback)');
+  const renderSrc = readFileSync(new URL('../lib/render.js', import.meta.url), 'utf8');
+  assert.ok(
+    renderSrc.indexOf('if (!opts.noText && isMissingDrawtext(err))') < renderSrc.indexOf('if (isAudioDecodeError(err))'),
+    'missing drawtext fallback must run before audio-decode repair'
+  );
+});
