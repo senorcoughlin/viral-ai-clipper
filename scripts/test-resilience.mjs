@@ -14,7 +14,8 @@ const { classifyGenError, issueFromLinkMeta, isBlockingIssue, ytTooLongMessage }
 const { resolveYoutubeSecs, lengthFromPlayer } = await import('../lib/ytinfo.js');
 const { isDurationLimitError, ytSourceMaxSec, startRapidJob, pollRapidJob, EXTENDED_MAX_MIN } = await import('../lib/downloader.js');
 const { fetchSlices, planSlices, isLengthRefusal } = await import('../lib/slices.js');
-const { kickContinue, claimKick, readJob, createJob, touchJob } = await import('../lib/jobs.js');
+const { kickContinue, kickContinueFresh, postViaSocket, claimKick, readJob, createJob, touchJob } = await import('../lib/jobs.js');
+import http from 'node:http';
 const { buildYtDlpArgs } = await import('../lib/ytproxy.js');
 
 test('Gemini scores parse from {clips}, a bare array, and fenced JSON', () => {
@@ -350,3 +351,41 @@ test('a source RenderIO already marked unavailable is never resubmitted (409 / S
   assert.equal(classifyGenError({ message: msg }).reason, 'unavailable_video');
 });
 
+
+test('a 508 hand-off can be restarted on a bare socket without the browser', async () => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      seen.push({ url: req.url, method: req.method, job: req.headers['x-continue-job'], sig: req.headers['x-continue-sig'], body: Buffer.concat(chunks).toString() });
+      const status = req.headers['x-continue-job'] === 'alreadyclaimed' ? 204 : 200;
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end('{}');
+    });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  try {
+    const id = 'socketjob' + Date.now().toString(36);
+    const ok = await kickContinueFresh(id, `http://127.0.0.1:${port}`, { videoUrl: 'https://youtu.be/Kd3kuNFdi0Y' });
+    assert.equal(ok, true);
+    assert.equal(seen[0].method, 'POST');
+    assert.equal(seen[0].url, '/api/generate');
+    assert.equal(seen[0].job, id);
+    assert.equal(seen[0].sig.length, 64);
+    assert.match(seen[0].body, /Kd3kuNFdi0Y/);
+    const claimed = await postViaSocket(`http://127.0.0.1:${port}/api/generate`, { 'x-continue-job': 'alreadyclaimed' }, '{}');
+    assert.equal(claimed, 204);
+    assert.equal(await kickContinueFresh('alreadyclaimed', `http://127.0.0.1:${port}`, { videoUrl: 'x' }), false, '204 means another request already claimed it');
+  } finally {
+    server.close();
+  }
+});
+
+test('generate route restarts a failed hand-off itself instead of only waiting for a poll', async () => {
+  const src = await fs.readFile(new URL('../app/api/generate/route.js', import.meta.url), 'utf8');
+  const block = src.slice(src.indexOf('if (!ok) {'), src.indexOf('if (!ok) {') + 1400);
+  assert.match(block, /kickContinueFresh\(/);
+  assert.match(block, /if \(!fresh\) await touchJob\(jobId, \{ kick: Date\.now\(\) \}\)/);
+});

@@ -57,7 +57,7 @@ import { downloadViaService, youtubeDownloader, youtubeInfoDuration, rapidEnable
 import { downloadToFile, probeRemoteDuration, probeDuration, localTranscript, segmentToBlob, clipAudio, localFfmpegAvailable, sweepStaleTmp, tmpBudget, audioFormMeta, isValidAudioBuffer, isGroqQuotaError } from '../../../lib/localprep';
 import { fetchYoutubeSubtitles, subtitlesEnabled } from '../../../lib/subtitles';
 import { reserveAudioSec, releaseAudioSec } from '../../../lib/groqbudget';
-import { jobsEnabled, jobsAvailable, newJobId, createJob, jobWriter, touchJob, beatJob, readJob, validJobId, readContinuation, continueSig, armContinuation, readJobMeta, claimStaleResume, kickResume, refundLostJob, claimKick, kickContinue } from '../../../lib/jobs';
+import { jobsEnabled, jobsAvailable, newJobId, createJob, jobWriter, touchJob, beatJob, readJob, validJobId, readContinuation, continueSig, armContinuation, readJobMeta, claimStaleResume, kickResume, refundLostJob, claimKick, kickContinue, kickContinueFresh } from '../../../lib/jobs';
 import { shouldSlice, sliceFormat, planSlices, fetchSlices, buildSliceAudio, sliceFor, startHqJobs, fetchHqClip, SLICE_MAX_HOPS, HQ_FORMATS, rescueSlicesViaProxy } from '../../../lib/slices';
 import { refundSlot } from '../../../lib/ratelimit';
 import { getVercelOidcToken } from '@vercel/functions/oidc';
@@ -1004,10 +1004,13 @@ export async function POST(request) {
         } catch (e) { console.warn('handoff failed', e?.message); }
         if (!ok) {
           // Vercel's loop protection answers 508 once a function has called itself a few times in
-          // a row. Keep the job armed instead of failing it: the browser's next poll (a fresh
-          // request chain) starts the next hop (see GET ?job=). A dead job is resumed or refunded
-          // by the stale-job path as before.
-          await touchJob(jobId, { kick: Date.now() }).catch(() => {});
+          // a row (the hand-off to hop 5). Start the armed continuation on a bare socket, which
+          // is not tagged as part of this request chain, so the job keeps going even if the
+          // browser has left. If that also fails, keep the job armed: the browser's next poll
+          // starts the next hop (see GET ?job=). A dead job is resumed or refunded by the
+          // stale-job path as before.
+          const fresh = await kickContinueFresh(jobId, new URL(request.url).origin, body).catch(() => false);
+          if (!fresh) await touchJob(jobId, { kick: Date.now() }).catch(() => {});
           send({ type: 'status', label: 'Still working — continuing on a fresh server…' });
           if (writer) await writer.flush();
         }
