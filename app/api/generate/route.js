@@ -55,7 +55,8 @@ import { ytSourceMaxSec } from '../../../lib/downloader';
 import { resolveYoutubeSecs } from '../../../lib/ytinfo';
 import { downloadViaService, youtubeDownloader, youtubeInfoDuration, rapidEnabled, downloadApiEnabled, downloaderEnabled, downloadViaRapid, startRapidJob, pollRapidJob, youtubeJobFns, rapidDown, isFacebookUrl, resolveFacebookUrl, downloadFacebookViaApi, remoteSize, isDurationLimitError } from '../../../lib/downloader';
 import { downloadToFile, probeRemoteDuration, probeDuration, localTranscript, segmentToBlob, clipAudio, localFfmpegAvailable, sweepStaleTmp, tmpBudget, audioFormMeta, isValidAudioBuffer, isGroqQuotaError } from '../../../lib/localprep';
-import { fetchYoutubeSubtitles, subtitlesEnabled } from '../../../lib/subtitles';
+import { subtitlesEnabled } from '../../../lib/subtitles';
+import { startJobSubtitles, saveJobSubtitles } from '../../../lib/subtitle-handoff';
 import { reserveAudioSec, releaseAudioSec } from '../../../lib/groqbudget';
 import { jobsEnabled, jobsAvailable, newJobId, createJob, jobWriter, touchJob, beatJob, readJob, validJobId, readContinuation, continueSig, armContinuation, readJobMeta, claimStaleResume, kickResume, refundLostJob, claimKick, kickContinue, kickContinueFresh } from '../../../lib/jobs';
 import { shouldSlice, sliceFormat, planSlices, fetchSlices, buildSliceAudio, sliceFor, startHqJobs, fetchHqClip, SLICE_MAX_HOPS, HQ_FORMATS, rescueSlicesViaProxy } from '../../../lib/slices';
@@ -991,6 +992,7 @@ export async function POST(request) {
         if (watchdog) clearTimeout(watchdog);
         if (hb) clearInterval(hb);
         if (writer) await writer.flush();
+        await saveJobSubtitles(ctx, jobId, Math.min(5000, Math.max(0, reqStart + 285000 - Date.now())));
         await armContinuation(jobId, hop + 1);
         try { if (ctx.dir) await fs.rm(ctx.dir, { recursive: true, force: true }); } catch {}
         const headers = { 'Content-Type': 'application/json', 'x-continue-job': jobId, 'x-continue-sig': continueSig(jobId) };
@@ -1297,7 +1299,7 @@ export async function POST(request) {
         })();
       }
       const cachedTr = await cachedTrP;
-      if (!cachedTr && ytId && !media && subtitlesEnabled && !cont) ctx.subsP = fetchYoutubeSubtitles(videoUrl, 60000);
+      if (!cachedTr && ytId && !media && subtitlesEnabled && (!cont || jobId)) ctx.subsP = startJobSubtitles(ctx, { jobId, cont, videoUrl });
       if (rioKey && !media) {
         // Fail fast: if the link can't be downloaded, every per-clip yt-dlp fallback hangs
         // the same way, so stop now, refund the run and tell the user clearly.
@@ -1340,7 +1342,7 @@ export async function POST(request) {
             try {
               // On the last hop, read the slices already saved in Blob even if one is still missing, so the run
               // continues with a partial set instead of giving up with every slice deferred.
-              got = await fetchSlices({ videoUrl, ytId, fmt, plan, dir: ctx.dir, deadline, start, poll: ytJobs.poll, maxBytes: ctx.tmpCap, deferBlob: canHop,
+              got = await fetchSlices({ videoUrl, ytId, jobId, fmt, plan, dir: ctx.dir, deadline, start, poll: ytJobs.poll, maxBytes: ctx.tmpCap, deferBlob: canHop,
                 blobHeaders: { Authorization: `Bearer ${process.env.BLOB_READ_WRITE_TOKEN}` },
                 onProgress: (s) => {
                   const pct = s.total ? Math.min(85, Math.round(8 + 72 * s.have / s.total)) : 8;
