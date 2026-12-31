@@ -100,6 +100,18 @@ test('a short rate limit is waited out when it fits the time budget', async () =
   assert.equal(calls.length, GROQ_MODELS.length + 1);
 });
 
+test('a ~40s free-tier window gives up fast by default but is waited out on the retry (maxWaitMs)', async () => {
+  let n = 0;
+  mock(() => (++n <= GROQ_MODELS.length ? rate(16) : ok(clipJson([20]))));
+  const t0 = Date.now();
+  assert.equal(await scoreWithGroq(transcript(8), { ...opts, count: 1 }), null, 'default: no 16s wait');
+  assert.ok(Date.now() - t0 < 3000);
+  const t1 = Date.now();
+  const r = await scoreWithGroq(transcript(8), { ...opts, count: 1, maxWaitMs: 20000, timeoutMs: 50000 });
+  assert.equal(r.clips[0].startSec, 20, 'retry waits for the window and scores');
+  assert.ok(Date.now() - t1 > 14000, 'it really waited');
+});
+
 test('unusable answers (bad JSON, empty clips) fall through to the next model', async () => {
   mock((b) => (b.model === GROQ_MODELS[0] ? ok('Sorry, I cannot do that') : b.model === GROQ_MODELS[1] ? ok('{"clips":[]}') : ok(clipJson([50]))));
   const r = await scoreWithGroq(transcript(8), { ...opts, count: 1 });

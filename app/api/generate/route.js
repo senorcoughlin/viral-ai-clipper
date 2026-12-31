@@ -59,6 +59,7 @@ import { subtitlesEnabled } from '../../../lib/subtitles';
 import { startJobSubtitles, saveJobSubtitles } from '../../../lib/subtitle-handoff';
 import { reserveAudioSec, releaseAudioSec } from '../../../lib/groqbudget';
 import { jobsEnabled, jobsAvailable, newJobId, createJob, jobWriter, touchJob, beatJob, readJob, validJobId, readContinuation, continueSig, armContinuation, readJobMeta, claimStaleResume, kickResume, refundLostJob, claimKick, kickContinue, kickContinueFresh } from '../../../lib/jobs';
+import { recordClipSources, pruneSlicesForClips } from '../../../lib/clipsrc';
 import { shouldSlice, sliceFormat, planSlices, fetchSlices, buildSliceAudio, sliceFor, startHqJobs, fetchHqClip, SLICE_MAX_HOPS, HQ_FORMATS, rescueSlicesViaProxy } from '../../../lib/slices';
 import { refundSlot } from '../../../lib/ratelimit';
 import { getVercelOidcToken } from '@vercel/functions/oidc';
@@ -202,9 +203,9 @@ function cleanReasons(r) {
 }
 
 // Clip picking order: Groq (free tier) first, then Gemini, then the caller's heuristic picks.
-async function scoreMoments(transcript, videoUrl, format, style, length, count = 1) {
+async function scoreMoments(transcript, videoUrl, format, style, length, count = 1, groqOpts = {}) {
   try {
-    const g = await scoreWithGroq(transcript, { videoUrl, format, style, length, count });
+    const g = await scoreWithGroq(transcript, { videoUrl, format, style, length, count, ...groqOpts });
     if (g?.clips?.length) {
       for (const u of g.usage || []) meterGroq('score', u);
       return { clips: g.clips };
@@ -832,6 +833,9 @@ export async function POST(request) {
           const lf = await clipSource(start, len, i);
           seg = await segmentToBlob(lf.file, ctx.dir, lf.rel, len, `${i}`);
           win = { url: seg.url, offset: seg.offset };
+          // Sliced YouTube videos have no whole-source copy in Blob: remember this clip's segment
+          // (it starts seg.offset before the clip) so the Studio re-render can use it.
+          if (ytId && ctx.sliced && seg.blobUrl) (ctx.clipSrcs ||= []).push({ blob: seg.blobUrl, from: start - seg.offset, to: start + len, fmt: lf.fmt || ctx.sliced.fmt || '' });
           src = { ...src, direct: true };
           // YouTube captions only carry phrase (or approximate) timings. Re-time this clip's
           // words with Whisper on the clip's own exact-start audio so captions land on the word.
@@ -1592,7 +1596,14 @@ export async function POST(request) {
       } else {
         scored = ctx.transcript?.text ? await scoreMoments(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, count) : null;
         if (!scored && ctx.transcript?.text && Date.now() - startedAt < 170000) {
-          scored = await scoreMoments(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, count); // one retry
+          // One retry. Groq's free tier usually says "no capacity for ~40s" (the per-minute token
+          // window of a busy model), which is longer than a normal call waits, so an immediate retry
+          // failed the same way and the run fell back to heuristic scores. Wait for the window when
+          // there's time: a later hop can still finish the cuts, so allow more when hand-offs remain.
+          const elapsed = Date.now() - reqStart;
+          const waitMs = Math.min(60000, (canHop ? 230000 : 140000) - elapsed);
+          const groqOpts = waitMs > 15000 ? { maxWaitMs: waitMs, timeoutMs: waitMs + 35000 } : {};
+          scored = await scoreMoments(ctx.transcript, videoUrl, clipFormat, aiStyle, clipLength, count, groqOpts);
         }
       }
       // Only a real scoring failure is alert-worthy; no transcript is an expected fallback (log only).
@@ -1619,6 +1630,12 @@ export async function POST(request) {
         const finalHop = !canHop || hqTry >= Number(process.env.HQ_MAX_HOPS || 3);
         const hqOrder = hqTry >= 1 ? [...HQ_FORMATS].reverse() : HQ_FORMATS;
         ctx.hqDeadline = reqStart + RUN_BUDGET_MS - Number(process.env.HQ_RENDER_RESERVE_MS || 110000);
+        // Free /tmp for the 1080p/720p cuts: keep only the slices a picked clip may fall back to.
+        if (ctx.sliced.files?.size) {
+          const pr = await pruneSlicesForClips(ctx.sliced, base.map(c => Number(c.startSec || 0)), L, { extra: [ctx.localAudio] }).catch(() => null);
+          if (ctx.localAudio) ctx.localAudio = null;
+          if (pr?.removed) console.log('slices pruned', { removed: pr.removed, kept: pr.kept });
+        }
         send({ type: 'status', step: 'cutting', total: base.length });
         const results = await Promise.all(base.map((c, i) => fetchHqClip({ hq: c._hq, clipStart: Number(c.startSec || 0), len: L, dir: ctx.dir, tag: `${i}`,
           deadline: ctx.hqDeadline, poll: ytJobs.poll, start: (o) => ytJobs.start(o), formats: hqOrder })
@@ -1657,6 +1674,7 @@ export async function POST(request) {
         }
       });
       const clips = results.filter(Boolean);
+      if (ctx.clipSrcs?.length) await recordClipSources(ytId, ctx.clipSrcs).catch((e) => console.warn('clip source record failed', e?.message));
       ctx.runClips = clips;
       ctx.runFailed = base.length - clips.length;
       if (clips.length && !media?.live) await setCached(key, clips);

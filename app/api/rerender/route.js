@@ -13,12 +13,31 @@ import { getEntitlement } from '../../../lib/billing';
 import { kvGetJson } from '../../../lib/kv';
 import { youtubeIdOf } from '../../../lib/links';
 import { downloadToFile, localFfmpegAvailable } from '../../../lib/localprep';
+import { findClipSource, recordClipSources } from '../../../lib/clipsrc';
+import { youtubeJobFns } from '../../../lib/downloader';
+import { startHqJobs, fetchHqClip, HQ_FORMATS } from '../../../lib/slices';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 
 
 const SAFE_CROP = /^scale=(720:1280|1080:1920):force_original_aspect_ratio=increase,crop=(720:1280|1080:1920):x=\(iw-(720|1080)\)\*[01]\.\d{3}:y=\(ih-(1280|1920)\)(\/5|\*[01]\.\d{3})$/;
+
+// One downloader job for [start, start+len] (plus the usual 2s margins), uploaded to Blob.
+async function fetchRangeCopy(videoUrl, yid, start, len) {
+  const jobs = youtubeJobFns(videoUrl);
+  const formats = HQ_FORMATS.slice(0, 1); // one job; fetchHqClip drops to 480p only if it fails outright
+  const hq = await startHqJobs({ start: (o) => jobs.start(o), clipStart: start, len, dur: 0, formats });
+  if (!Object.keys(hq.jobs).length) return null;
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'rerender-src-'));
+  try {
+    const got = await fetchHqClip({ hq, clipStart: start, len, dir, tag: 'rr', deadline: Date.now() + (len > 90 ? 45000 : 90000), poll: jobs.poll, start: (o) => jobs.start(o), formats });
+    const blob = await put(`sources/cut_${yid}_${hq.s0}_${hq.e0}.mp4`, await fs.readFile(got.file), { access: 'private', contentType: 'video/mp4', addRandomSuffix: true });
+    await recordClipSources(yid, [{ blob: blob.url, from: hq.s0, to: start + len, fmt: got.fmt }]).catch(() => {});
+    console.log('rerender range copy', { yid, s0: hq.s0, e0: hq.e0, fmt: got.fmt });
+    return { blob: blob.url, rel: got.rel, fmt: got.fmt };
+  } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
 
 // Re-render one clip with edited caption words and/or a brand kit.
 // Body: { source, startSec, endSec, format, style, words:[{w,a,b}], brand, crop }
@@ -29,7 +48,7 @@ export async function POST(request) {
   const rio = process.env.RENDERIO_API_KEY;
   if (!rio) return NextResponse.json({ success: false, message: 'Rendering is not configured' }, { status: 500 });
   const source = validateVideoUrl(body.source);
-  const start = Math.max(0, Number(body.startSec) || 0);
+  let start = Math.max(0, Number(body.startSec) || 0);
   const len = Math.min(900, Math.max(3, (Number(body.endSec) || start + 30) - start));
   if (!source) return NextResponse.json({ success: false, message: 'Missing source video' }, { status: 400 });
   if (!(await allowAttempt(`rerender:${clientIp(request)}`, 30, 24 * 3600))) {
@@ -97,6 +116,18 @@ export async function POST(request) {
     for (const k of [`ysrc2:${yid}`, `ysrc:${yid}`]) {
       const c = await kvGetJson(k).catch(() => null);
       if (c?.blob && await head(c.blob).then(() => true).catch(() => false)) { renderSrc = c.blob; stored = true; break; }
+    }
+    // Long (sliced) videos keep no whole-source copy, only each clip's own cut. RenderIO can't
+    // download YouTube links, so without one of these the re-render always failed.
+    if (!stored) {
+      const seg = await findClipSource(yid, start, len, { exists: (u) => head(u).then(() => true) }).catch(() => null);
+      if (seg) { renderSrc = seg.blob; start = seg.rel; stored = true; }
+    }
+    // Clips made before cuts were remembered (or a trim reaching outside the saved cut): fetch
+    // just this range once at the best format, keep it in Blob, and remember it for next time.
+    if (!stored && process.env.BLOB_READ_WRITE_TOKEN && localFfmpegAvailable()) {
+      const cut = await fetchRangeCopy(source, yid, start, len).catch((e) => { console.warn('rerender range fetch failed', String(e?.message || e).slice(0, 160)); return null; });
+      if (cut) { renderSrc = cut.blob; start = cut.rel; stored = true; }
     }
   }
   try {
