@@ -1584,7 +1584,21 @@ export async function POST(request) {
           const g = await scoreWithGroq(ctx.transcript, { videoUrl, format: clipFormat, style: aiStyle, length: clipLength, count });
           if (g?.clips?.length) { for (const u of g.usage || []) meterGroq('score', u); groqPicks = g.clips; }
         } catch (e) { console.warn('groq scoring error', e?.message); }
-        const all = (groqPicks || (await Promise.all(parts.map(scoreChunk))).flat())
+        const fallbackPicks = groqPicks ? [] : (await Promise.all(parts.map(scoreChunk))).flat();
+        // Give long videos the same chance as short ones to wait out a short Groq free-tier
+        // window before using heuristic scores.
+        if (!groqPicks && !fallbackPicks.length && process.env.GROQ_API_KEY) {
+          const elapsed = Date.now() - reqStart;
+          const waitMs = Math.min(60000, (canHop ? 230000 : 140000) - elapsed);
+          if (waitMs > 15000) {
+            try {
+              console.log('long video scoring retry', { waitMs });
+              const g = await scoreWithGroq(ctx.transcript, { videoUrl, format: clipFormat, style: aiStyle, length: clipLength, count, maxWaitMs: waitMs, timeoutMs: waitMs + 35000 });
+              if (g?.clips?.length) { for (const u of g.usage || []) meterGroq('score', u); groqPicks = g.clips; }
+            } catch (e) { console.warn('groq scoring retry error', e?.message); }
+          }
+        }
+        const all = (groqPicks || fallbackPicks)
           .map(c => ({ ...c, startSec: Math.max(winStartS, Math.min(Number(c.startSec) || 0, winEnd - clipLength)) }))
           .sort((a, b) => (b.score || 0) - (a.score || 0));
         const picked = [];
